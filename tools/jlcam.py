@@ -926,7 +926,11 @@ class JlCamera:
 def load_hex_or_file(source: str) -> bytes:
     """Load bytes from a file path (raw binary or ASCII hex) or an inline hex string."""
     candidate = Path(source)
-    if candidate.is_file():
+    try:
+        is_file = candidate.is_file()
+    except OSError:
+        is_file = False
+    if is_file:
         raw = candidate.read_bytes()
         # If the file looks like ASCII hex text, decode it as hex; otherwise treat as raw binary.
         try:
