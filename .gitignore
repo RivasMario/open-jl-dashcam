@@ -1,0 +1,6 @@
+*.apk
+*.so
+decompiled/
+*.pcap
+*.pcapng
+__pycache__/
