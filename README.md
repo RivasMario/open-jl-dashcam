@@ -2,7 +2,20 @@
 
 An open, offline replacement for the stock Android app that drives cheap **USB dashcams built on Jieli recorders** (USB VID `0x1902`, PID `0x3241` / `0x3333`). These cams are sold with many Android car head units (ATOTO, FYT/Joying/Dasaita-style units and others). Their stock app usually ships as `com.fvision.camera` ("FVision", by Huiying).
 
-Status: **protocol documented, app not written yet.** Help is welcome, especially wire captures from different camera models.
+Status: **v0.1.0 beta.** The app builds, its protocol layer passes unit tests, and the UI runs (demo feed below). It has **not yet been tested against a real camera**; that's the next step. Help is welcome, especially reports and wire captures from different camera models.
+
+| Live view (demo feed) | Settings |
+|---|---|
+| ![Live view](docs/screenshots/live-demo.png) | ![Settings](docs/screenshots/settings.png) |
+| ![No camera](docs/screenshots/no-camera.png) | ![Camera and privacy](docs/screenshots/settings-camera.png) |
+
+## Install
+
+1. Download `open-dashcam-0.1.0.apk` from [Releases](https://github.com/RivasMario/open-jl-dashcam/releases) and install it on the head unit (or `adb install open-dashcam-0.1.0.apk`).
+2. Stop the stock app from grabbing the camera: `adb shell pm disable-user --user 0 com.fvision.camera`. Without ADB, open the app's **Settings → Camera ownership** and follow the button there.
+3. Plug in the camera. When Android asks which app to open it with, pick **Open Dashcam** and tap **Always**. From then on, the camera goes to this app on every head unit where you've done this.
+
+The app requests **no internet permission**. Location is only requested if you turn on **Stamp speed on video**, and only speed (km/h) is sent to the camera.
 
 ## Why
 
@@ -31,7 +44,8 @@ This repo contains **no vendor code or binaries**. Everything is an original des
 
 1. Confirm the protocol on the wire (`usbmon` + Wireshark with the cam plugged into Linux).
 2. `tools/jlcam.py`: pyusb proof of concept for live JPEG frames and the REC/LOCK/MUTE toggles.
-3. Android app in Kotlin: live view, controls, clock sync, clip browser and download, SD format. Built for F-Droid / Play Store, with no network permission.
+3. ~~Android app in Kotlin~~ (v0.1.0: live view, record / protect clip / mic / snapshot, clock sync, speed stamp, stock-app takeover). Next: clip browser and download (ops 33–46), SD format.
+4. F-Droid and Play Store listing.
 
 ## Contributing
 
@@ -40,3 +54,11 @@ Open an issue with your camera's `lsusb -v` output, the head-unit model, and (id
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Build
+
+```bash
+./gradlew testDebugUnitTest assembleDebug   # needs JDK 17+ and the Android SDK (platform 35)
+```
+
+Release signing reads `OPENDASHCAM_KEYSTORE`, `OPENDASHCAM_KEY_ALIAS` and `OPENDASHCAM_KEY_PASSWORD` from `~/.gradle/gradle.properties`. No keys live in this repo.

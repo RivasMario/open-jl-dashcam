@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Deliberately NO android.permission.INTERNET. Without it the OS refuses every
+      socket this app could open, so it cannot phone home even by accident.
+    -->
+    <!-- Only used if the user turns on "Stamp speed on video". Speed (not position) goes to the camera. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+
+    <!-- Lets us see whether the stock vendor app is still installed (Android 11+ visibility). -->
+    <queries>
+        <package android:name="com.fvision.camera" />
+        <package android:name="com.fvacv.camera" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.OpenDashcam">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Claims the dashcam when it is plugged in. Android offers this app as the
+          handler; pick it with "Always" once and the stock app never gets the camera
+          again. The activity is invisible: it records the USB grant and only opens
+          the main screen if the user turned on "Open when camera connects".
+        -->
+        <activity
+            android:name=".UsbAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.OpenDashcam.Invisible">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/device_filter" />
+        </activity>
+    </application>
+</manifest>

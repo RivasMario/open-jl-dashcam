@@ -4,3 +4,8 @@ decompiled/
 *.pcap
 *.pcapng
 __pycache__/
+build/
+.gradle/
+local.properties
+*.iml
+.idea/

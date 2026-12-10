@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Jieli USB dashcams (VID 0x1902 = 6402). PIDs 0x3241 and 0x3333. -->
+<resources>
+    <usb-device vendor-id="6402" product-id="12865" />
+    <usb-device vendor-id="6402" product-id="13107" />
+</resources>
