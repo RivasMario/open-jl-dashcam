@@ -1,8 +1,18 @@
-# open-jl-dashcam
+<p align="center">
+  <img src="docs/logo.png" alt="Open Dashcam logo" width="128" />
+</p>
 
-An open, offline replacement for the stock Android app that drives cheap **USB dashcams built on Jieli recorders** (USB VID `0x1902`, PID `0x3241` / `0x3333`). These cams are sold with many Android car head units (ATOTO, FYT/Joying/Dasaita-style units and others). Their stock app usually ships as `com.fvision.camera` ("FVision", by Huiying).
+<h1 align="center">open-jl-dashcam</h1>
 
-Status: **v0.1.0 beta.** The app builds, its protocol layer passes unit tests, and the UI runs (demo feed below). It has **not yet been tested against a real camera**; that's the next step. Help is welcome, especially reports and wire captures from different camera models.
+<p align="center">
+  An open, offline replacement for the stock Android app that drives cheap <strong>USB dashcams built on Jieli recorders</strong> (USB VID <code>0x1902</code>, PID <code>0x3241</code> / <code>0x3333</code>). These cams are sold with many Android car head units (ATOTO, FYT/Joying/Dasaita-style units and others). Their stock app usually ships as <code>com.fvision.camera</code> ("FVision", by Huiying).
+</p>
+
+<p align="center">
+  <a href="https://github.com/RivasMario/open-jl-dashcam/releases/latest"><strong>Download latest Android APK (GitHub Releases)</strong></a>
+</p>
+
+Status: **v0.2.0 beta.** The app builds, its protocol layer passes unit tests, and the UI runs (demo feed & demo clip browser below). It has **not yet been tested against a real camera**; that's the next step. Help is welcome, especially reports and wire captures from different camera models.
 
 | Live view (demo feed) | Settings |
 |---|---|
@@ -11,7 +21,7 @@ Status: **v0.1.0 beta.** The app builds, its protocol layer passes unit tests, a
 
 ## Install
 
-1. Download `open-dashcam-0.1.0.apk` from [Releases](https://github.com/RivasMario/open-jl-dashcam/releases) and install it on the head unit (or `adb install open-dashcam-0.1.0.apk`).
+1. Download `open-dashcam-v0.2.0.apk` from [Releases](https://github.com/RivasMario/open-jl-dashcam/releases/latest) and install it on the head unit (or `adb install open-dashcam-v0.2.0.apk`).
 2. Stop the stock app from grabbing the camera: `adb shell pm disable-user --user 0 com.fvision.camera`. Without ADB, open the app's **Settings → Camera ownership** and follow the button there.
 3. Plug in the camera. When Android asks which app to open it with, pick **Open Dashcam** and tap **Always**. From then on, the camera goes to this app on every head unit where you've done this.
 

@@ -1,0 +1,6 @@
+v0.2.0 beta:
+- Added Clip Browser: list, filter (All / Locked / Photos), download to MediaStore, lock, and delete clips over USB (ops 33-46)
+- Added two-step SD card format dialog in Settings
+- Realistic mock SD clips in Demo Mode for testing without hardware
+- New app icon and refreshed car-friendly UI with Privacy & About section
+- Added jlcam.py PC CLI and atoto_audit.py head-unit spyware audit / debloat tool
