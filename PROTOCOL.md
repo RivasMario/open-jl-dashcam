@@ -73,22 +73,86 @@ Buffer = 512 bytes, zero-filled. If the payload is > 508 bytes, use `(len & ~0x1
 | 12 | PLAY_FILE | file index or name |
 | 13 | SET_GPS | |
 | 14 | SET_GSENSOR_LEVEL | |
-| 15 | FORMAT_SD | |
+| 15 | FORMAT_SD | 1 byte (`[1]`); info block `formatting` bit (`0x0040`) tracks progress |
 | 16 | SET_MOTION_DETECT | |
 | 17 | SET_PASSWORD | |
-| 18 | DELETE_FILE | index or name bytes |
-| 19 | SET_PLAYBACK_LOCK | name |
-| 20 / 21 | FAST_FWD / FAST_BACK | |
-| 22 / 23 | SET / GET ADAS code | |
-| 24 / 25 | SET / GET ADAS UID | |
+| 18 | DELETE_FILE | ASCII filename bytes (e.g. `MOV00001.AVI`) or 1-byte file index on older firmware |
+| 19 | SET_PLAYBACK_LOCK | ASCII filename bytes (moves/locks clip from `MOV` to `LOK`; unlock toggle on `LOK` unconfirmed (?)) |
+| 20 / 21 | FAST_FWD / FAST_BACK | 1 byte (`[1]`) |
+| 22 / 23 | SET / GET ADAS code | 64 bytes |
+| 24 / 25 | SET / GET ADAS UID | 16 bytes |
 | 26 | GET_DVR_UID | reply 16 bytes |
-| 27 / 28 | SET / GET vendor id | reply 4 bytes |
-| 29 / 30 | SET / GET video duration | reply 4 bytes |
+| 27 / 28 | SET / GET vendor id | 4 bytes, u32 LE |
+| 29 / 30 | SET / GET video duration | 4 bytes, u32 LE (clip length in minutes: 1, 2, or 3) |
 | 31 | GET_ADAS_TYPE | reply 1 byte |
-| 33–46 | file list/read/write/upgrade family | still being mapped |
-| 47 | SET_SPEED | |
+| 33 | OPEN_UPGRADE_WRITE | 1 byte (`[0]`); opens firmware upload target on SD card |
+| 34 | *(unobserved)* | not referenced in vendor client (?) |
+| 35 | WRITE_UPGRADE_DATA | up to 8192 bytes of firmware data per call; error status `0xAA` (170) (?) |
+| 36 | CLOSE_UPGRADE_WRITE | 1 byte (`[0]`); closes firmware write handle, also used to abort an active file download |
+| 37 | CHECK_UPGRADE_FILE | 1 byte (`[0]`); reply 1 byte (`244` = OK, `233` = check failed, `222` = no SD card) |
+| 38 | START_UPGRADE | 1 byte (`[0]`); reply u32 LE (low byte `255` = upgrade started; stop streaming and close USB) |
+| 39 | OPEN_FILE_READ | ASCII filename bytes; reply u32 LE file size in bytes (`<= 0` on error) |
+| 40 | READ_FILE_CHUNK | zeroed buffer of requested chunk length (up to 8192 bytes); reply is the next sequential chunk of file data |
+| 41 | CLOSE_FILE_READ | 1 byte (`[0]`); closes the file opened by op 39 |
+| 42 | GET_FILE_LIST | zeroed buffer of `fileCount * 6` bytes; reply is `fileCount` packed 6-byte directory records |
+| 43 | OPEN_VIDEO_FRAME | ASCII filename bytes (uppercase); reply u32 LE video duration in ms and selects clip for frame extraction |
+| 44 | SEEK_VIDEO_FRAME | u32 LE 0-based frame index; reply u32 LE extracted JPEG size in bytes (`<= 0` on error) |
+| 45 | READ_VIDEO_FRAME_CHUNK | zeroed buffer of requested chunk length (up to 8192 bytes); reply is sequential JPEG frame data |
+| 46 | CLOSE_VIDEO_FRAME | 1 byte (`[0]`); closes the frame-extraction handle opened by op 43/44 |
+| 47 | SET_SPEED | 1 byte, km/h (0–255); `[0]` is also used as a link check |
+| 48 | GET_CARD_SIZE | 8 zero bytes; reply two u32 LE values (`capacity`, `free`), units unconfirmed (?) |
 
-The vendor app also gates some ops (33, 35–41, 43–46) as allowed while a file transfer is active.
+All multi-byte integers in command payloads and replies are **little-endian**. (Only the SCSI CDB inside the CBW is big-endian, per the SCSI spec.)
+
+Ops 33, 35–41, and 43–46 are permitted while a file transfer is active; other commands are blocked on the host side during transfers.
+
+## File listing and clip download
+
+### Directory listing (op 42 and playback fallback)
+
+The info block reports the total number of directory entries at offset `0x08` (`u16 LE`, `fileCount`). Two ways exist to read the packed `fileCount * 6`-byte directory table:
+
+1. **Command op 42 (`GET_FILE_LIST`):** Stop recording first (`SET_REC = 0`), then send op `42` with a zeroed payload of `fileCount * 6` bytes to `cmdWrite` and read `fileCount * 6` bytes from `cmdRead`. Resume recording afterwards if desired. Because the length header is `u8` on board v0, op 42 with more than 42 entries (`> 255` bytes) requires board v1 (`u16` length header).
+2. **Playback-mode direct read (?):** Stop recording, switch to playback mode (`SET_MODE = 1`), wait for info-block `flags` bit 15 (and optionally bit 5, playlist ready), then issue a raw `READ(10)` of `(fileCount * 6 & ~0x1FF) + 0x200` bytes from `cmdRead` (`0x341` / `0x2C1`; LBA inferred from legacy file offset `0x200`, not yet confirmed on the wire (?)).
+
+### Packed 6-byte directory record
+
+Each file entry is three little-endian `u16` words:
+
+| Off | Type | Field | Layout |
+|---|---|---|---|
+| 0 | u16 LE | `typeAndSeq` | bits 0–11: sequence number (`0..4095`, formatted as 5 zero-padded digits); bits 12–15: type flags (see below) |
+| 2 | u16 LE | `dosDate` | FAT/MS-DOS date: bits 9–15 = `year - 1980`, bits 5–8 = `month (1..12)`, bits 0–4 = `day (1..31)` |
+| 4 | u16 LE | `dosTime` | FAT/MS-DOS time: bits 11–15 = `hour (0..23)`, bits 5–10 = `minute (0..59)`, bits 0–4 = `second / 2` |
+
+Entries whose decoded year is `<= 1980` (or whose month/day is out of range) are empty slots and are skipped. Entries are 1-indexed in directory order.
+
+Type flags in bits 12–15 of `typeAndSeq` reconstruct the FAT 8.3 filename (`<PREFIX><5-digit seq>.<EXT>`):
+
+| Bits tested | Prefix | Extension | Meaning |
+|---|---|---|---|
+| bit 12 (`0x1000`) & bit 13 (`0x2000`) | `LOB` | `.AVI` | Locked/protected video, secondary/rear channel (?) |
+| bit 12 (`0x1000`) only | `LOK` | `.AVI` | Locked/protected video |
+| bit 15 (`0x8000`) | `MOV` | `.AVI` | Normal loop video |
+| bit 13 (`0x2000`) | `MOB` | `.AVI` | Normal video, secondary/rear channel (?) |
+| bit 14 (`0x4000`) | `PHO` | `.jpg` | Still photo |
+| none of the above | `OTHER` | `.AVI` | Unknown entry type |
+
+### Downloading a clip (ops 39–41)
+
+Pause live preview polling (and recording if active) while downloading so nothing interleaves SCSI transfers:
+
+1. **Open:** Send op `39` (`OPEN_FILE_READ`) with the ASCII filename (e.g. `MOV00001.AVI` or `PHO00001.jpg`). Read the 4-byte little-endian `i32` reply — this is the total file size in bytes (`<= 0` means open failed).
+2. **Read chunks:** Loop until `totalSize` bytes have been read. Request `chunkLen = min(8192, remaining)` bytes per op `40` (`READ_FILE_CHUNK`) using a zeroed payload of `chunkLen` bytes. Since `8192 > 508`, the mailbox transfer size follows the standard formula `(chunkLen & ~0x1FF) + 0x400` (`9216` bytes = 18 sectors for an 8192-byte chunk) and requires board v1's 16-bit length field. Copy the first `chunkLen` bytes of the `cmdRead` reply into the output file.
+3. **Close:** After the final chunk, send op `41` (`CLOSE_FILE_READ`, payload `[0]`). If a read error or user cancellation occurs mid-transfer, send op `36` (`CLOSE_UPGRADE_WRITE`, payload `[0]`) to abort/close the handle.
+4. Resume preview polling (and recording if it was active).
+
+### Extracting a single JPEG frame from a video (ops 43–46)
+
+1. Send op `43` (`OPEN_VIDEO_FRAME`) with the uppercase ASCII filename; reply is u32 LE video duration in milliseconds.
+2. Send op `44` (`SEEK_VIDEO_FRAME`) with a 4-byte u32 LE 0-based frame index; reply is u32 LE JPEG byte length (`<= 0` on error).
+3. Loop op `45` (`READ_VIDEO_FRAME_CHUNK`) in chunks up to 8192 bytes until all JPEG bytes are received.
+4. Send op `46` (`CLOSE_VIDEO_FRAME`, payload `[0]`) when finished (note: vendor client sometimes omits op 46 after download; sending it is safer (?)).
 
 ## Streaming loop
 
@@ -109,16 +173,19 @@ Poll about every 20 ms:
 | 0x04 | u16 | current time (playback) |
 | 0x06 | u8 | g-sensor level / duration |
 | 0x07 | u8 | (see `getDuration_gsensor`) |
-| 0x08 | u16 | file index |
-| 0x0C | u32 | video frame size |
-| 0x10 | u32 | video frame sequence |
-| 0x14 | u32 | audio chunk size flag (`0x2000`) |
-| 0x18 | u32 | audio sequence |
-| 0x26 | u16 | playback speed |
-| 0x2C | u32 | frame tail check value |
-| 0x30 | u16 | numeric flag (`isAnNum`) (?) |
+| 0x08 | u16 LE | `fileCount` (number of directory entries in the playlist) |
+| 0x0C | u32 LE | video frame size |
+| 0x10 | u32 LE | video frame sequence |
+| 0x14 | u32 LE | audio chunk size flag (`0x2000`) |
+| 0x18 | u32 LE | audio sequence |
+| 0x1C | 12 B | ASCII firmware version string |
+| 0x26 | u16 LE | playback speed |
+| 0x2C | u32 LE | frame tail check value |
+| 0x30 | u16 LE | numeric flag (`isAnNum`) (?) |
 | 0x32 | u8 | event byte (set by host before dispatch) |
 | 0x34 | u8 | `0xE9` = board v1 (probe only) |
+| 0x38 | u32 LE | firmware version code (?) |
+| 0x3C | 64 B | ASCII vendor package identifier |
 
 ## Legacy file mode
 
@@ -126,6 +193,10 @@ When the cam is mounted as a filesystem, the same mailboxes appear as files (`VS
 
 ## Next steps
 
-- [ ] Confirm on the wire with `usbmon` (cam plugged into a Linux host).
-- [ ] Map ops 33–46 (file list, download, firmware upgrade) from `CmdManager` / `VideoDownloadManager`.
+- [ ] Confirm on the wire with `usbmon` (cam plugged into a Linux host):
+  - [ ] Sector map and board v1 probe byte (`0x34 == 0xE9`).
+  - [ ] Op 42 (`GET_FILE_LIST`) vs playback-mode raw `cmdRead` LBA, and op 39–41 chunk download on live hardware.
+  - [ ] Op 19 (`SET_PLAYBACK_LOCK`) behavior on an already-locked `LOK` clip (unlock toggle vs lock-only).
+  - [ ] Op 48 (`GET_CARD_SIZE`) units (MB vs KB vs sectors).
+- [x] Map ops 33–46 (file list, download, frame extraction, firmware upgrade) from static analysis.
 - [ ] `tools/jlcam.py`: pyusb proof of concept for probe, info block, one JPEG frame and the REC toggle.

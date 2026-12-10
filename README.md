@@ -32,20 +32,25 @@ The stock app (`com.fvision.camera` 1108_v3.0.1) does more than show the camera 
 
 | File | What |
 |---|---|
-| [`PROTOCOL.md`](PROTOCOL.md) | The USB protocol: SCSI `READ(10)`/`WRITE(10)` to magic LBAs on bulk endpoints `0x01`/`0x81`. Covers the probe, LBA map, command framing, opcode table, streaming loop and state-block fields. |
+| [`PROTOCOL.md`](PROTOCOL.md) | The USB protocol: SCSI `READ(10)`/`WRITE(10)` to magic LBAs on bulk endpoints `0x01`/`0x81`. Covers the probe, LBA map, command framing, opcodes (including clip listing/download ops 33–48), streaming loop and state-block fields. |
 | [`DESIGN.md`](DESIGN.md) | Plan for the replacement app: no `INTERNET` permission, minimal permissions, no auto-launch, no native vendor code. |
-| `tools/resolve_pic.py` | Resolves Ghidra `DAT_x + 0xY` PIC expressions in ARM `.so` decompiles to GOT symbol names. |
+| [`tools/jlcam.py`](tools/jlcam.py) | PC/laptop Python CLI (`probe`, `status`, `cmd`, `grab`, `stream`, offline `demo-parse`) for testing Jieli dashcams without a head unit. |
+| [`tools/atoto_audit.py`](tools/atoto_audit.py) | Offline APK spyware scanner + reversible ADB audit/debloat/restore CLI for both NWD (ASR8662 Android 15) and FYT (UIS7862 S8) ATOTO head units. |
+| [`docs/ATOTO_HARDENING.md`](docs/ATOTO_HARDENING.md) | Practical head-unit hardening guide (NWD & FYT), safe ADB lockdown, pcap verification, and firewalling caveats. |
 | [`docs/head-unit-findings.md`](docs/head-unit-findings.md) | Post-game analysis of the ATOTO head unit and the dashcam app: phone-home, remote blackout switch, ADB exposure, tracking, China-region defaults. |
+| [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) & [`docs/STORE_RELEASE.md`](docs/STORE_RELEASE.md) | Store-ready zero-data privacy policy, Fastlane metadata (`fastlane/metadata/`), and Google Play / F-Droid publishing guide. |
+| `tools/resolve_pic.py` | Resolves Ghidra `DAT_x + 0xY` PIC expressions in ARM `.so` decompiles to GOT symbol names. |
 | `tools/ghidra/*.java` | Headless Ghidra scripts: dump JNI exports plus callees, decompile by name or address, list functions. |
 
 This repo contains **no vendor code or binaries**. Everything is an original description or original tooling. To reproduce the analysis, pull the APK from your own head unit (`adb shell pm path com.fvision.camera`, then `adb pull`) and run the Ghidra scripts against `lib/armeabi-v7a/libuvccamera-lib.so`.
 
 ## Roadmap
 
-1. Confirm the protocol on the wire (`usbmon` + Wireshark with the cam plugged into Linux).
-2. `tools/jlcam.py`: pyusb proof of concept for live JPEG frames and the REC/LOCK/MUTE toggles.
-3. ~~Android app in Kotlin~~ (v0.1.0: live view, record / protect clip / mic / snapshot, clock sync, speed stamp, stock-app takeover). Next: clip browser and download (ops 33–46), SD format.
-4. F-Droid and Play Store listing.
+1. Confirm the protocol on the wire (`usbmon` + Wireshark with the cam plugged into Linux, plus `tools/jlcam.py` live test).
+2. ~~`tools/jlcam.py`: pyusb proof of concept for live JPEG frames and the REC/LOCK/MUTE toggles.~~ Done (+ unit tests).
+3. ~~Android app in Kotlin~~: live view, record / protect clip / mic / snapshot, clock sync, speed stamp, stock-app takeover, **clip browser (list / download to MediaStore / lock / delete)**, **two-step SD card format**, and **Demo Mode** for hardware-free testing & store review.
+4. ~~ATOTO hardening toolkit & store prep~~: `tools/atoto_audit.py`, `docs/ATOTO_HARDENING.md`, `PRIVACY_POLICY.md`, Fastlane metadata, CI/release workflows, and `docs/STORE_RELEASE.md`.
+5. Hardware verification on a real Jieli camera, then F-Droid and Play Store submission.
 
 ## Contributing
 

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Open Dashcam</string>
+    <string name="app_tagline">Offline USB dashcam viewer — no internet permission.</string>
 </resources>

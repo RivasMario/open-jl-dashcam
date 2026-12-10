@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - name: Run Python tool tests (if present)
+        run: |
+          shopt -s nullglob
+          tests=(tools/test_*.py)
+          if [ ${#tests[@]} -gt 0 ]; then
+            python -m pytest -v "${tests[@]}"
+          else
+            echo "No tools/test_*.py files yet; verifying syntax of tools/*.py."
+            python -m py_compile tools/*.py
+          fi
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+      - name: Run unit tests and build APK + AAB
+        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-apk
+          path: app/build/outputs/apk/release/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-release-aab
+          path: app/build/outputs/bundle/release/*.aab

@@ -1,6 +1,7 @@
 package io.github.rivasmario.opendashcam.ui
 
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -16,35 +18,57 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,25 +81,39 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rivasmario.opendashcam.Settings
 import io.github.rivasmario.opendashcam.StockApps
 import io.github.rivasmario.opendashcam.cam.CamState
+import io.github.rivasmario.opendashcam.cam.CameraClip
 import io.github.rivasmario.opendashcam.cam.CameraSource
+import io.github.rivasmario.opendashcam.cam.ClipKind
 
-// Instrument-cluster palette: dark panel, amber accent, tell-tale red/green.
+// High-contrast car-cockpit palette: dark matte panel, warm amber accent, clear red/green tell-tales.
 private val Bg = Color(0xFF0F1318)
 private val Panel = Color(0xFF181E26)
 private val PanelHi = Color(0xFF222A35)
-private val Line = Color(0xFF2C3440)
-private val Ink = Color(0xFFE4E8EE)
-private val Muted = Color(0xFF8E98A6)
-private val Amber = Color(0xFFF0A63A)
-private val Red = Color(0xFFFF5A52)
+private val Line = Color(0xFF333D4B)
+private val Ink = Color(0xFFEDF1F7)
+private val Muted = Color(0xFF9DA7B5)
+private val Amber = Color(0xFFF5AD42)
+private val Red = Color(0xFFFF665E)
 private val Green = Color(0xFF5BD08A)
+
+private const val ROUTE_LIVE = "live"
+private const val ROUTE_CLIPS = "clips"
+private const val ROUTE_SETTINGS = "settings"
+
+private const val FILTER_ALL = "all"
+private const val FILTER_LOCKED = "locked"
+private const val FILTER_PHOTOS = "photos"
 
 @Composable
 fun AppScreen(
@@ -83,14 +121,49 @@ fun AppScreen(
     settings: Settings,
     onRequestPermission: () -> Unit,
     onSnapshot: () -> Unit,
+    onDownloadClip: (CameraClip) -> Unit,
     onStampSpeedChanged: (Boolean) -> Unit,
     onDemoChanged: (Boolean) -> Unit,
 ) {
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    MaterialTheme(colorScheme = darkColorScheme(primary = Amber, background = Bg, surface = Panel)) {
+    var route by rememberSaveable { mutableStateOf(ROUTE_LIVE) }
+
+    BackHandler(enabled = route != ROUTE_LIVE) {
+        route = ROUTE_LIVE
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Amber,
+            onPrimary = Bg,
+            background = Bg,
+            onBackground = Ink,
+            surface = Panel,
+            onSurface = Ink,
+            error = Red,
+        )
+    ) {
         Box(Modifier.fillMaxSize().background(Bg).safeDrawingPadding()) {
-            if (showSettings) SettingsScreen(settings, source, onBack = { showSettings = false }, onStampSpeedChanged = onStampSpeedChanged, onDemoChanged = onDemoChanged)
-            else LiveScreen(source, onRequestPermission, onSnapshot, onOpenSettings = { showSettings = true })
+            when (route) {
+                ROUTE_SETTINGS -> SettingsScreen(
+                    settings = settings,
+                    source = source,
+                    onBack = { route = ROUTE_LIVE },
+                    onStampSpeedChanged = onStampSpeedChanged,
+                    onDemoChanged = onDemoChanged,
+                )
+                ROUTE_CLIPS -> ClipBrowserScreen(
+                    source = source,
+                    onBack = { route = ROUTE_LIVE },
+                    onDownloadClip = onDownloadClip,
+                )
+                else -> LiveScreen(
+                    source = source,
+                    onRequestPermission = onRequestPermission,
+                    onSnapshot = onSnapshot,
+                    onOpenClips = { route = ROUTE_CLIPS },
+                    onOpenSettings = { route = ROUTE_SETTINGS },
+                )
+            }
         }
     }
 }
@@ -100,6 +173,7 @@ private fun LiveScreen(
     source: CameraSource,
     onRequestPermission: () -> Unit,
     onSnapshot: () -> Unit,
+    onOpenClips: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val status by source.status.collectAsState()
@@ -113,14 +187,14 @@ private fun LiveScreen(
         if (wide) {
             Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatusBar(status, state, fps, onOpenSettings)
+                    StatusBar(status, state, fps, live, compact = false, onOpenClips, onOpenSettings)
                     Viewport(Modifier.weight(1f).fillMaxWidth(), status, frame, onRequestPermission)
                 }
-                Controls(Modifier.width(132.dp).fillMaxHeight(), vertical = true, live, state, source, onSnapshot)
+                Controls(Modifier.width(136.dp).fillMaxHeight(), vertical = true, live, state, source, onSnapshot)
             }
         } else {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatusBar(status, state, fps, onOpenSettings)
+                StatusBar(status, state, fps, live, compact = true, onOpenClips, onOpenSettings)
                 Viewport(Modifier.fillMaxWidth().aspectRatio(16f / 9f), status, frame, onRequestPermission)
                 Controls(Modifier.fillMaxWidth().height(120.dp), vertical = false, live, state, source, onSnapshot)
                 Spacer(Modifier.weight(1f))
@@ -131,38 +205,101 @@ private fun LiveScreen(
 }
 
 @Composable
-private fun StatusBar(status: CameraSource.Status, state: CamState, fps: Float, onOpenSettings: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+private fun StatusBar(
+    status: CameraSource.Status,
+    state: CamState,
+    fps: Float,
+    clipsEnabled: Boolean,
+    compact: Boolean,
+    onOpenClips: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Panel)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Open Dashcam", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-        val (label, color) = when (status) {
-            is CameraSource.Status.Live -> (if (status.demo) "DEMO" else "LIVE") to (if (status.demo) Amber else Green)
-            CameraSource.Status.Connecting -> "CONNECTING" to Amber
-            CameraSource.Status.NeedsPermission -> "NEEDS USB ACCESS" to Amber
-            CameraSource.Status.NoCamera -> "NO CAMERA" to Muted
-            is CameraSource.Status.Error -> "ERROR" to Red
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Open Dashcam", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1)
+            val (label, color) = when (status) {
+                is CameraSource.Status.Live -> (if (status.demo) "DEMO" else "LIVE") to (if (status.demo) Amber else Green)
+                CameraSource.Status.Connecting -> "CONNECTING" to Amber
+                CameraSource.Status.NeedsPermission -> "NEEDS USB" to Amber
+                CameraSource.Status.NoCamera -> "NO CAMERA" to Muted
+                is CameraSource.Status.Error -> "ERROR" to Red
+            }
+            Pill(label, color)
+            Spacer(Modifier.weight(1f))
+            if (!compact && status is CameraSource.Status.Live) {
+                Lamp("REC", state.recording, Red)
+                Lamp("LOCK", state.locked, Amber)
+                Lamp("MIC", !state.muted, Green)
+                Lamp("SD", state.sdPresent && state.tfOk, Green)
+                Text("%.0f fps".format(fps), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            }
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (clipsEnabled) PanelHi else Bg)
+                    .border(1.dp, if (clipsEnabled) Amber.copy(alpha = 0.5f) else Line, RoundedCornerShape(10.dp))
+                    .clickable(enabled = clipsEnabled, role = Role.Button, onClick = onOpenClips)
+                    .semantics { contentDescription = "Open clip browser" }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Filled.Folder, contentDescription = null, tint = if (clipsEnabled) Amber else Line, modifier = Modifier.size(22.dp))
+                Text("Clips", color = if (clipsEnabled) Ink else Line, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onOpenSettings)
+                    .semantics { contentDescription = "Open settings" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Settings, contentDescription = null, tint = Ink, modifier = Modifier.size(26.dp))
+            }
         }
-        Pill(label, color)
-        Spacer(Modifier.weight(1f))
-        if (status is CameraSource.Status.Live) {
-            Lamp("REC", state.recording, Red)
-            Lamp("LOCK", state.locked, Amber)
-            Lamp("MIC", !state.muted, Green)
-            Lamp("SD", state.sdPresent && state.tfOk, Green)
-            Text("%.0f fps".format(fps), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        if (compact && status is CameraSource.Status.Live) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Lamp("REC", state.recording, Red)
+                Lamp("LOCK", state.locked, Amber)
+                Lamp("MIC", !state.muted, Green)
+                Lamp("SD", state.sdPresent && state.tfOk, Green)
+                Spacer(Modifier.weight(1f))
+                Text("%.0f fps".format(fps), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            }
         }
-        Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Muted,
-            modifier = Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onOpenSettings).padding(8.dp))
     }
 }
 
 @Composable
 private fun Pill(text: String, color: Color) {
-    Text(text, color = color, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp))
+    Text(
+        text,
+        color = color,
+        fontSize = 12.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    )
 }
 
 @Composable
@@ -180,25 +317,51 @@ private fun Viewport(
     frame: android.graphics.Bitmap?,
     onRequestPermission: () -> Unit,
 ) {
-    Box(modifier.clip(RoundedCornerShape(14.dp)).background(Color.Black).border(1.dp, Line, RoundedCornerShape(14.dp)),
-        contentAlignment = Alignment.Center) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black)
+            .border(1.dp, Line, RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
         if (frame != null) {
-            Image(frame.asImageBitmap(), contentDescription = "Live camera view",
-                contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            Image(
+                frame.asImageBitmap(),
+                contentDescription = "Live dashcam video feed",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
         } else {
             val (icon, title, body) = when (status) {
-                CameraSource.Status.NoCamera -> Triple(Icons.Filled.Usb, "Plug in the dashcam",
-                    "The camera shows up as USB device 1902:3241. When Android asks which app to use, pick Open Dashcam and tap Always.")
-                CameraSource.Status.NeedsPermission -> Triple(Icons.Filled.Usb, "Allow USB access", "Tap the button, then allow Open Dashcam to use the camera.")
-                CameraSource.Status.Connecting -> Triple(Icons.Filled.Usb, "Connecting", "Reading the camera's sector map…")
+                CameraSource.Status.NoCamera -> Triple(
+                    Icons.Filled.Usb,
+                    "Plug in the dashcam",
+                    "The camera shows up as USB device 1902:3241. When Android asks which app to use, pick Open Dashcam and tap Always.",
+                )
+                CameraSource.Status.NeedsPermission -> Triple(
+                    Icons.Filled.Usb,
+                    "Allow USB access",
+                    "Tap the button, then allow Open Dashcam to use the camera.",
+                )
+                CameraSource.Status.Connecting -> Triple(
+                    Icons.Filled.Usb,
+                    "Connecting",
+                    "Reading the camera's sector map…",
+                )
                 is CameraSource.Status.Error -> Triple(Icons.Filled.Usb, "Camera error", status.message)
                 is CameraSource.Status.Live -> Triple(Icons.Filled.CameraAlt, "Waiting for the first frame", "")
             }
-            Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Icon(icon, contentDescription = null, tint = Amber, modifier = Modifier.size(44.dp))
                 Text(title, color = Ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                 if (body.isNotEmpty()) Text(body, color = Muted, fontSize = 15.sp)
-                if (status == CameraSource.Status.NeedsPermission) BigButton("Allow USB access", Amber, onRequestPermission)
+                if (status == CameraSource.Status.NeedsPermission) {
+                    BigButton("Allow USB access", Amber, onClick = onRequestPermission)
+                }
             }
         }
     }
@@ -213,14 +376,45 @@ private fun Controls(
     source: CameraSource,
     onSnapshot: () -> Unit,
 ) {
-    @Composable fun buttons(m: Modifier) {
-        ControlButton(m, if (state.recording) "Stop" else "Record", if (state.recording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-            active = state.recording, activeColor = Red, enabled = enabled) { source.setRecording(!state.recording) }
-        ControlButton(m, if (state.locked) "Protected" else "Protect clip", if (state.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-            active = state.locked, activeColor = Amber, enabled = enabled) { source.setLocked(!state.locked) }
-        ControlButton(m, if (state.muted) "Mic off" else "Mic on", if (state.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-            active = !state.muted, activeColor = Green, enabled = enabled) { source.setMuted(!state.muted) }
-        ControlButton(m, "Snapshot", Icons.Filled.CameraAlt, active = false, activeColor = Amber, enabled = enabled, onClick = onSnapshot)
+    @Composable
+    fun buttons(m: Modifier) {
+        ControlButton(
+            m,
+            if (state.recording) "Stop" else "Record",
+            if (state.recording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
+            active = state.recording,
+            activeColor = Red,
+            enabled = enabled,
+            contentDesc = if (state.recording) "Stop recording" else "Start recording",
+        ) { source.setRecording(!state.recording) }
+        ControlButton(
+            m,
+            if (state.locked) "Protected" else "Protect clip",
+            if (state.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+            active = state.locked,
+            activeColor = Amber,
+            enabled = enabled,
+            contentDesc = if (state.locked) "Unprotect current clip" else "Protect current clip",
+        ) { source.setLocked(!state.locked) }
+        ControlButton(
+            m,
+            if (state.muted) "Mic off" else "Mic on",
+            if (state.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+            active = !state.muted,
+            activeColor = Green,
+            enabled = enabled,
+            contentDesc = if (state.muted) "Unmute microphone" else "Mute microphone",
+        ) { source.setMuted(!state.muted) }
+        ControlButton(
+            m,
+            "Snapshot",
+            Icons.Filled.CameraAlt,
+            active = false,
+            activeColor = Amber,
+            enabled = enabled,
+            contentDesc = "Save snapshot photo",
+            onClick = onSnapshot,
+        )
     }
     if (vertical) Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) { buttons(Modifier.weight(1f).fillMaxWidth()) }
     else Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) { buttons(Modifier.weight(1f).fillMaxHeight()) }
@@ -228,37 +422,555 @@ private fun Controls(
 
 @Composable
 private fun ControlButton(
-    modifier: Modifier, label: String, icon: ImageVector,
-    active: Boolean, activeColor: Color, enabled: Boolean, onClick: () -> Unit,
+    modifier: Modifier,
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    activeColor: Color,
+    enabled: Boolean,
+    contentDesc: String,
+    onClick: () -> Unit,
 ) {
-    val fg = when { !enabled -> Line; active -> activeColor; else -> Ink }
+    val fg = when {
+        !enabled -> Line
+        active -> activeColor
+        else -> Ink
+    }
     Column(
-        modifier.clip(RoundedCornerShape(14.dp))
-            .background(if (active && enabled) activeColor.copy(alpha = 0.14f) else Panel)
-            .border(1.dp, if (active && enabled) activeColor.copy(alpha = 0.6f) else Line, RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (active && enabled) activeColor.copy(alpha = 0.16f) else Panel)
+            .border(1.dp, if (active && enabled) activeColor.copy(alpha = 0.65f) else Line, RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = contentDesc }
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(32.dp))
         Spacer(Modifier.height(6.dp))
-        Text(label, color = if (enabled) Ink else Line, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = if (enabled) Ink else Line, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
 @Composable
-private fun BigButton(label: String, color: Color, onClick: () -> Unit) {
-    Text(label, color = Bg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
-        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(color).clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp))
+private fun BigButton(
+    label: String,
+    color: Color,
+    enabled: Boolean = true,
+    textColor: Color = Bg,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (enabled) color else PanelHi)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (enabled) textColor else Muted,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+        )
+    }
 }
 
 @Composable
 private fun PrivacyFooter() {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Filled.WifiOff, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
-        Text("No internet permission. Nothing leaves this device.", color = Muted, fontSize = 13.sp)
+        Text("Offline by design — no internet permission. Nothing leaves this device.", color = Muted, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun ClipBrowserScreen(
+    source: CameraSource,
+    onBack: () -> Unit,
+    onDownloadClip: (CameraClip) -> Unit,
+) {
+    val clips by source.clips.collectAsState()
+    val loading by source.clipsLoading.collectAsState()
+    val error by source.clipsError.collectAsState()
+    val download by source.download.collectAsState()
+    val state by source.state.collectAsState()
+    val status by source.status.collectAsState()
+
+    var filter by rememberSaveable { mutableStateOf(FILTER_ALL) }
+    var pendingDelete by remember { mutableStateOf<CameraClip?>(null) }
+
+    LaunchedEffect(Unit) {
+        source.refreshClips()
+    }
+
+    val lockedCount = remember(clips) { clips.count { it.isLocked } }
+    val photoCount = remember(clips) { clips.count { it.isPhoto } }
+    val filtered = remember(clips, filter) {
+        when (filter) {
+            FILTER_LOCKED -> clips.filter { it.isLocked }
+            FILTER_PHOTOS -> clips.filter { it.isPhoto }
+            else -> clips
+        }
+    }
+    val isDownloading = download is CameraSource.DownloadState.Running
+
+    Column(
+        Modifier.fillMaxSize().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Header bar with car-safe 48dp buttons
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Panel)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .semantics { contentDescription = "Back to live camera" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Ink, modifier = Modifier.size(26.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Clips on SD card", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                val sub = when {
+                    (status as? CameraSource.Status.Live)?.demo == true -> "Demo SD card · ${clips.size} items"
+                    !state.sdPresent -> "No SD card detected"
+                    else -> "${clips.size} items"
+                }
+                Text(sub, color = Muted, fontSize = 13.sp)
+            }
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(PanelHi)
+                    .border(1.dp, Line, RoundedCornerShape(10.dp))
+                    .clickable(enabled = !loading && !isDownloading, role = Role.Button) { source.refreshClips() }
+                    .semantics { contentDescription = "Refresh clip list" }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(color = Amber, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
+                }
+                Text("Refresh", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Large car-safe filter tabs
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterTab(
+                modifier = Modifier.weight(1f),
+                label = "All (${clips.size})",
+                selected = filter == FILTER_ALL,
+                accent = Amber,
+                onClick = { filter = FILTER_ALL },
+            )
+            FilterTab(
+                modifier = Modifier.weight(1f),
+                label = "Locked ($lockedCount)",
+                selected = filter == FILTER_LOCKED,
+                accent = Amber,
+                onClick = { filter = FILTER_LOCKED },
+            )
+            FilterTab(
+                modifier = Modifier.weight(1f),
+                label = "Photos ($photoCount)",
+                selected = filter == FILTER_PHOTOS,
+                accent = Green,
+                onClick = { filter = FILTER_PHOTOS },
+            )
+        }
+
+        // Download status / progress banner
+        DownloadBanner(
+            state = download,
+            onCancel = { source.cancelDownload() },
+            onDismiss = { source.clearDownloadStatus() },
+        )
+
+        if (error != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Red.copy(alpha = 0.14f))
+                    .border(1.dp, Red.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Filled.Warning, contentDescription = null, tint = Red, modifier = Modifier.size(22.dp))
+                Text(error ?: "", color = Ink, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            }
+        }
+
+        when {
+            loading && clips.isEmpty() -> {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(color = Amber, strokeWidth = 3.dp, modifier = Modifier.size(36.dp))
+                        Text("Reading SD card directory…", color = Muted, fontSize = 15.sp)
+                    }
+                }
+            }
+            filtered.isEmpty() -> {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(14.dp))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.SdStorage, contentDescription = null, tint = Muted, modifier = Modifier.size(40.dp))
+                        Text(
+                            if (clips.isEmpty()) "No clips found on SD card" else "No clips match this filter",
+                            color = Ink,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            if (clips.isEmpty()) "Record video or tap Refresh to query the camera."
+                            else "Switch to All to see every file on the card.",
+                            color = Muted,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    items(filtered, key = { "${it.index}:${it.name}" }) { clip ->
+                        ClipRow(
+                            clip = clip,
+                            actionsEnabled = !isDownloading,
+                            onDownload = { onDownloadClip(clip) },
+                            onToggleLock = { source.toggleClipLock(clip) },
+                            onDelete = { pendingDelete = clip },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Panel,
+            titleContentColor = Ink,
+            textContentColor = Ink,
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = Red, modifier = Modifier.size(28.dp)) },
+            title = { Text("Delete clip?", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Remove ${target.name} (${target.formattedTimestamp()}) from the dashcam's SD card?", color = Ink, fontSize = 15.sp)
+                    if (target.isLocked) {
+                        Text("This clip is currently marked as protected.", color = Amber, fontSize = 14.sp)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDelete = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Cancel", color = Ink, fontSize = 15.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        source.deleteClip(target)
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Bg),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Delete", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FilterTab(
+    modifier: Modifier,
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) accent.copy(alpha = 0.18f) else Panel)
+            .border(1.dp, if (selected) accent else Line, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            color = if (selected) accent else Ink,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DownloadBanner(
+    state: CameraSource.DownloadState,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (state) {
+        CameraSource.DownloadState.Idle -> Unit
+        is CameraSource.DownloadState.Running -> {
+            val fraction = if (state.totalBytes > 0L) {
+                (state.bytesRead.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val pct = (fraction * 100f).toInt()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Panel)
+                    .border(1.dp, Amber.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.Download, contentDescription = null, tint = Amber, modifier = Modifier.size(22.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Downloading ${state.clipName}", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        val progressText = if (state.totalBytes > 0L) {
+                            "${formatBytes(state.bytesRead)} / ${formatBytes(state.totalBytes)} ($pct%)"
+                        } else {
+                            "Opening clip on camera…"
+                        }
+                        Text(progressText, color = Muted, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    BigButton("Cancel", PanelHi, textColor = Ink, onClick = onCancel)
+                }
+                if (state.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                        color = Amber,
+                        trackColor = PanelHi,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+                        color = Amber,
+                        trackColor = PanelHi,
+                    )
+                }
+            }
+        }
+        is CameraSource.DownloadState.Done -> {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Green.copy(alpha = 0.14f))
+                    .border(1.dp, Green.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Green, modifier = Modifier.size(22.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Saved ${state.clipName}", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(state.savedLocation, color = Muted, fontSize = 13.sp)
+                }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Dismiss download notice" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = Ink, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+        is CameraSource.DownloadState.Failed -> {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Red.copy(alpha = 0.14f))
+                    .border(1.dp, Red.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Filled.Warning, contentDescription = null, tint = Red, modifier = Modifier.size(22.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Couldn't download ${state.clipName}", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(state.message, color = Muted, fontSize = 13.sp)
+                }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = "Dismiss error notice" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = Ink, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipRow(
+    clip: CameraClip,
+    actionsEnabled: Boolean,
+    onDownload: () -> Unit,
+    onToggleLock: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val (typeIcon, typeColor, typeTag) = when (clip.kind) {
+        ClipKind.LOCKED_VIDEO -> Triple(Icons.Filled.Lock, Amber, "LOCKED")
+        ClipKind.PHOTO -> Triple(Icons.Filled.Image, Green, "PHOTO")
+        ClipKind.VIDEO -> Triple(Icons.Filled.Videocam, Red, "VIDEO")
+        ClipKind.OTHER -> Triple(Icons.Filled.Folder, Muted, "FILE")
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Panel)
+            .border(1.dp, if (clip.isLocked) Amber.copy(alpha = 0.45f) else Line, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(typeColor.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(typeIcon, contentDescription = null, tint = typeColor, modifier = Modifier.size(24.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        clip.name,
+                        color = Ink,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Pill(typeTag, typeColor)
+                    if (clip.rearChannel) Pill("REAR", Muted)
+                }
+                Text(clip.formattedTimestamp(), color = Muted, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+
+        // Large car-safe action row
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ClipActionButton(
+                modifier = Modifier.weight(1f),
+                label = "Save",
+                icon = Icons.Filled.Download,
+                tint = Amber,
+                enabled = actionsEnabled,
+                contentDesc = "Download ${clip.name} to device",
+                onClick = onDownload,
+            )
+            if (!clip.isPhoto) {
+                ClipActionButton(
+                    modifier = Modifier.weight(1f),
+                    label = if (clip.isLocked) "Unlock" else "Lock",
+                    icon = if (clip.isLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                    tint = if (clip.isLocked) Ink else Amber,
+                    enabled = actionsEnabled,
+                    contentDesc = if (clip.isLocked) "Unlock ${clip.name}" else "Lock ${clip.name}",
+                    onClick = onToggleLock,
+                )
+            }
+            ClipActionButton(
+                modifier = Modifier.weight(1f),
+                label = "Delete",
+                icon = Icons.Filled.Delete,
+                tint = Red,
+                enabled = actionsEnabled,
+                contentDesc = "Delete ${clip.name} from SD card",
+                onClick = onDelete,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClipActionButton(
+    modifier: Modifier,
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    enabled: Boolean,
+    contentDesc: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(PanelHi)
+            .border(1.dp, if (enabled) tint.copy(alpha = 0.4f) else Line, RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = contentDesc }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = if (enabled) tint else Line, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, color = if (enabled) Ink else Line, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -275,18 +987,40 @@ private fun SettingsScreen(
     var syncClock by remember { mutableStateOf(settings.syncClockOnConnect) }
     var demo by remember { mutableStateOf(settings.demoMode) }
     var stampSpeed by remember { mutableStateOf(settings.stampSpeed) }
+    var formatConfirmStep by remember { mutableIntStateOf(0) }
     val status by source.status.collectAsState()
+    val state by source.state.collectAsState()
     val card by source.card.collectAsState()
     val stock = remember { StockApps.find(ctx) }
     val hasInternet = remember {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
         info.requestedPermissions?.contains("android.permission.INTERNET") == true
     }
+    val appVersion = remember {
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "0.1.0"
+    }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Ink,
-                modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack).padding(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onBack)
+                    .semantics { contentDescription = "Back to live camera" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Ink, modifier = Modifier.size(26.dp))
+            }
             Text("Settings", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         }
 
@@ -296,8 +1030,11 @@ private fun SettingsScreen(
             } else {
                 stock.filter { it.enabled }.forEach { app ->
                     StatusLine(Red, "${app.label} (${app.pkg}) is still enabled and will fight for the camera.")
-                    Text("Open its App info and tap Disable. If Disable is greyed out, tap \"Open by default\" and clear defaults, then pick Open Dashcam with \"Always\" next time you plug in the camera.",
-                        color = Muted, fontSize = 14.sp)
+                    Text(
+                        "Open its App info and tap Disable. If Disable is greyed out, tap \"Open by default\" and clear defaults, then pick Open Dashcam with \"Always\" next time you plug in the camera.",
+                        color = Muted,
+                        fontSize = 14.sp,
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         BigButton("Open ${app.label} App info", Amber) { StockApps.openAppInfo(ctx, app.pkg) }
                     }
@@ -316,40 +1053,178 @@ private fun SettingsScreen(
             }
         }
 
-        Card("Camera") {
+        Card("Camera & SD card") {
             val live = status as? CameraSource.Status.Live
-            StatusLine(if (live != null) Green else Muted, when {
-                live == null -> "Not connected."
-                live.demo -> "Demo feed (no camera attached)."
-                else -> "Connected. ID ${live.uid ?: "unknown"}"
-            })
-            card?.let { (total, free) ->
-                StatusLine(Green, "SD card: capacity $total, free $free (raw values from the camera)")
+            StatusLine(
+                if (live != null) Green else Muted,
+                when {
+                    live == null -> "Not connected."
+                    live.demo -> "Demo feed (no camera attached)."
+                    else -> "Connected. ID ${live.uid ?: "unknown"}"
+                },
+            )
+            if (live != null && state.firmwareVersion.isNotEmpty()) {
+                StatusLine(Muted, "Camera firmware: ${state.firmwareVersion}")
             }
-            Toggle("Stamp speed on video", "Sends your GPS speed to the camera so it appears on recordings. Speed only, never your location. Asks for location access.", stampSpeed) {
+            card?.let { (total, free) ->
+                StatusLine(Green, "SD card: capacity $total, free $free (raw values from camera)")
+            }
+            if (state.formatting) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(color = Amber, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
+                    Text("Formatting SD card…", color = Amber, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Toggle(
+                "Stamp speed on video",
+                "Sends your GPS speed to the camera so it appears on recordings. Speed only, never your location. Asks for location access.",
+                stampSpeed,
+            ) {
                 stampSpeed = it; onStampSpeedChanged(it)
+            }
+            val canFormat = live != null && state.sdPresent && !state.formatting
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Format SD card", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    Text("Erases all videos, locked clips, and photos on the camera's SD card.", color = Muted, fontSize = 14.sp)
+                }
+                BigButton(
+                    label = "Format",
+                    color = Red,
+                    enabled = canFormat,
+                    textColor = Bg,
+                    onClick = { formatConfirmStep = 1 },
+                )
             }
         }
 
-        Card("Privacy") {
-            StatusLine(if (hasInternet) Red else Green,
-                if (hasInternet) "This build requests internet access." else "No internet permission. Android blocks every network connection from this app.")
-            StatusLine(Green, "USB access to the dashcam. Location only if you turn on the speed stamp. Snapshots go to Pictures/OpenDashcam.")
+        Card("App info & privacy") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Filled.WifiOff, contentDescription = null, tint = if (hasInternet) Red else Green, modifier = Modifier.size(22.dp))
+                Text(
+                    if (hasInternet) "Warning: build requests internet access."
+                    else "Offline by design — no internet permission",
+                    color = if (hasInternet) Red else Green,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            StatusLine(
+                if (hasInternet) Red else Green,
+                if (hasInternet) "This build declares android.permission.INTERNET."
+                else "Android blocks every network socket from this app at the OS level. Zero analytics, zero telemetry, zero cloud servers.",
+            )
+            StatusLine(
+                Green,
+                "Permissions: USB host for the dashcam, plus optional GPS speed-only (off by default, coordinates never sent or stored).",
+            )
+            StatusLine(
+                Green,
+                "Saved files stay local: snapshots and photos in Pictures/OpenDashcam, downloaded video clips in Download/OpenDashcam.",
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Info, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
+                Text(
+                    "Open Dashcam $appVersion · Open-source (MIT) · github.com/RivasMario/open-jl-dashcam",
+                    color = Muted,
+                    fontSize = 13.sp,
+                )
+            }
         }
 
         Card("Demo") {
-            Toggle("Demo feed", "Shows a test road scene so you can try the app without a camera.", demo) {
+            Toggle("Demo feed", "Shows a test road scene and sample SD clips so you can try every feature without a camera.", demo) {
                 demo = it; onDemoChanged(it)
             }
         }
-        Text("Open Dashcam 0.1.0 · github.com/RivasMario/open-jl-dashcam", color = Muted, fontSize = 12.sp)
+    }
+
+    // Two-step confirmation for Format SD Card
+    if (formatConfirmStep == 1) {
+        AlertDialog(
+            onDismissRequest = { formatConfirmStep = 0 },
+            containerColor = Panel,
+            titleContentColor = Ink,
+            textContentColor = Ink,
+            icon = { Icon(Icons.Filled.SdStorage, contentDescription = null, tint = Amber, modifier = Modifier.size(28.dp)) },
+            title = { Text("Format SD card? (Step 1 of 2)", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "Formatting wipes every normal video, locked/protected clip, and photo on the dashcam's SD card. Download any clips you want to keep before continuing.",
+                    color = Ink,
+                    fontSize = 15.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { formatConfirmStep = 0 }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = Ink, fontSize = 15.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { formatConfirmStep = 2 },
+                    colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Bg),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Continue", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            },
+        )
+    } else if (formatConfirmStep == 2) {
+        AlertDialog(
+            onDismissRequest = { formatConfirmStep = 0 },
+            containerColor = Panel,
+            titleContentColor = Ink,
+            textContentColor = Ink,
+            icon = { Icon(Icons.Filled.Warning, contentDescription = null, tint = Red, modifier = Modifier.size(28.dp)) },
+            title = { Text("Erase everything? (Step 2 of 2)", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "All recordings and locked clips on the camera's SD card will be permanently erased. This cannot be undone.",
+                    color = Ink,
+                    fontSize = 15.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { formatConfirmStep = 0 }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Cancel", color = Ink, fontSize = 15.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        formatConfirmStep = 0
+                        source.formatSd()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Bg),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Erase SD card", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            },
+        )
     }
 }
 
 @Composable
 private fun Card(title: String, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Panel)
+            .border(1.dp, Line.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Text(title.uppercase(), color = Amber, fontSize = 12.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
         content()
     }
@@ -365,13 +1240,30 @@ private fun StatusLine(color: Color, text: String) {
 
 @Composable
 private fun Toggle(title: String, body: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onChange(!value) }.padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Switch) { onChange(!value) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text(body, color = Muted, fontSize = 14.sp)
         }
-        Switch(value, onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Amber, uncheckedTrackColor = PanelHi))
+        Switch(
+            value,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Bg, checkedTrackColor = Amber, uncheckedTrackColor = PanelHi),
+        )
     }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
+    else -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
 }

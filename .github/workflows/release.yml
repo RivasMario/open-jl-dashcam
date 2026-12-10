@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Configure release signing (if secrets are provided)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OPENDASHCAM_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.OPENDASHCAM_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OPENDASHCAM_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/opendashcam-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release keystore secrets configured; building unsigned release APK and AAB."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test and build release APK + AAB
+        env:
+          KEY_ALIAS: ${{ secrets.OPENDASHCAM_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OPENDASHCAM_KEY_PASSWORD }}
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew testDebugUnitTest assembleRelease bundleRelease \
+              "-POPENDASHCAM_KEYSTORE=$RUNNER_TEMP/opendashcam-release.jks" \
+              "-POPENDASHCAM_KEY_ALIAS=$KEY_ALIAS" \
+              "-POPENDASHCAM_KEY_PASSWORD=$KEY_PASSWORD"
+          else
+            ./gradlew testDebugUnitTest assembleRelease bundleRelease
+          fi
+
+      - name: Prepare release assets and SHA-256 checksums
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          mkdir -p dist
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist/open-dashcam-${TAG}.apk"
+            cp app/build/outputs/bundle/release/app-release.aab "dist/open-dashcam-${TAG}.aab"
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "dist/open-dashcam-${TAG}-unsigned.apk"
+            cp app/build/outputs/bundle/release/app-release.aab "dist/open-dashcam-${TAG}-unsigned.aab"
+          fi
+          (cd dist && sha256sum *.apk *.aab > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Clean up signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/opendashcam-release.jks"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/*.aab
+            dist/SHA256SUMS.txt

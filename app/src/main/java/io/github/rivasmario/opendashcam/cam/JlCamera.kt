@@ -9,8 +9,11 @@ interface SectorIo {
     fun close()
 }
 
+/** Raised when a clip download is cancelled by the caller mid-transfer. */
+class DownloadCancelledException : Exception("Download cancelled")
+
 /**
- * Camera session on top of [SectorIo]: probe, commands, and frame polling.
+ * Camera session on top of [SectorIo]: probe, commands, frame polling, and clip transfers.
  * Not thread-safe; the caller serializes access (one IO coroutine).
  */
 class JlCamera(private val io: SectorIo) {
@@ -50,6 +53,13 @@ class JlCamera(private val io: SectorIo) {
     fun setMuted(on: Boolean) = command(Protocol.Op.SET_MUTE, byteArrayOf(if (on) 1 else 0))
     fun takePicture() = command(Protocol.Op.TAKE_PICTURE)
     fun setLiveMode() = command(Protocol.Op.SET_MODE, byteArrayOf(0))
+    fun setPlaybackMode(on: Boolean) = command(Protocol.Op.SET_MODE, byteArrayOf(if (on) 1 else 0))
+
+    fun formatSd() = command(Protocol.Op.FORMAT_SD, Protocol.formatSdPayload())
+
+    fun deleteFile(name: String) = command(Protocol.Op.DELETE_FILE, Protocol.filenamePayload(name))
+
+    fun togglePlaybackLock(name: String) = command(Protocol.Op.SET_PLAYBACK_LOCK, Protocol.filenamePayload(name))
 
     fun syncClock(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) =
         command(Protocol.Op.SET_TIME, Protocol.timePayload(year, month, day, hour, minute, second))
@@ -57,12 +67,83 @@ class JlCamera(private val io: SectorIo) {
     /** Speed in km/h for the camera's on-video stamp. Clamped to one byte. */
     fun setSpeedKmh(kmh: Int) = command(Protocol.Op.SET_SPEED, byteArrayOf(kmh.coerceIn(0, 255).toByte()))
 
-    /** Raw (capacity, free) as the camera reports them. */
+    /** Raw (capacity, free) as the camera reports them (little-endian u32 pair). */
     fun cardSize(): Pair<Long, Long>? = command(Protocol.Op.GET_CARD_SIZE, ByteArray(8), 8)
-        ?.takeIf { it.size >= 8 }?.let { Protocol.be32(it, 0) to Protocol.be32(it, 4) }
+        ?.let { Protocol.parseCardSizeReply(it) }
 
     fun readUid(): String? = command(Protocol.Op.GET_DVR_UID, ByteArray(16), 16)
         ?.joinToString("") { "%02x".format(it) }
+
+    /**
+     * Fetches the SD card clip directory using GET_FILE_LIST (op 42).
+     * For board v0 with > 42 entries (where length exceeds u8), falls back to reading cmdRead directly.
+     */
+    fun listClips(fileCount: Int): List<CameraClip> {
+        if (fileCount <= 0) return emptyList()
+        val count = fileCount.coerceAtMost(Protocol.MAX_FILE_LIST_ENTRIES)
+        val byteLen = Protocol.fileListReadLen(count)
+        val raw = if (boardV1 || byteLen <= 0xFF) {
+            command(Protocol.Op.GET_FILE_LIST, ByteArray(byteLen), byteLen)
+                ?: throw ProtocolException("empty file list reply")
+        } else {
+            val readLen = Protocol.frameReadLen(byteLen)
+            val buf = ByteArray(readLen)
+            val n = io.read(map.cmdRead, buf, 0, readLen)
+            if (n <= 0) throw ProtocolException("empty playback file list read")
+            buf.copyOf(minOf(byteLen, n))
+        }
+        return Protocol.parseFileList(raw, count)
+    }
+
+    /**
+     * Streams a clip off the SD card via OPEN_FILE_READ (39), READ_FILE_CHUNK (40), and CLOSE_FILE_READ (41).
+     * Caller should pause preview polling and recording during the transfer.
+     */
+    fun downloadClip(
+        name: String,
+        onChunk: (ByteArray, Int) -> Unit,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): Long {
+        val nameBytes = Protocol.filenamePayload(name)
+        val openReply = command(Protocol.Op.OPEN_FILE_READ, nameBytes, 4)
+            ?: throw ProtocolException("could not open $name on camera")
+        val totalSize = Protocol.parseFileSizeReply(openReply)?.toLong()
+            ?: throw ProtocolException("camera rejected open for $name")
+
+        val chunkSize = if (boardV1) Protocol.FILE_CHUNK_SIZE else 240
+        var downloaded = 0L
+        onProgress(0L, totalSize)
+        while (downloaded < totalSize) {
+            if (isCancelled()) {
+                runCatching { command(Protocol.Op.CLOSE_UPGRADE_WRITE, byteArrayOf(0)) }
+                throw DownloadCancelledException()
+            }
+            val want = minOf(chunkSize.toLong(), totalSize - downloaded).toInt()
+            val chunk = try {
+                command(Protocol.Op.READ_FILE_CHUNK, ByteArray(want), want)
+            } catch (e: Exception) {
+                runCatching { command(Protocol.Op.CLOSE_UPGRADE_WRITE, byteArrayOf(0)) }
+                throw e
+            }
+            if (chunk == null || chunk.isEmpty()) {
+                runCatching { command(Protocol.Op.CLOSE_UPGRADE_WRITE, byteArrayOf(0)) }
+                throw ProtocolException("file transfer stalled at $downloaded/$totalSize")
+            }
+            val take = minOf(want, chunk.size)
+            onChunk(chunk, take)
+            downloaded += take
+            onProgress(downloaded, totalSize)
+        }
+        runCatching { command(Protocol.Op.CLOSE_FILE_READ, byteArrayOf(0)) }
+        return downloaded
+    }
+
+    /** Reads only the info block without pulling a JPEG frame. */
+    fun pollStateOnly(): CamState? {
+        if (io.read(map.vsInfo, info, 0, Protocol.SECTOR) != Protocol.SECTOR) return null
+        return CamState.parse(info)
+    }
 
     /** One poll: returns the latest state, and a new JPEG frame if the counter advanced. */
     fun poll(): Poll? {

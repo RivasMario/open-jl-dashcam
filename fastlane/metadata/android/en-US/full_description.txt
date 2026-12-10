@@ -1,0 +1,14 @@
+Open Dashcam is a clean-room, open-source, completely offline replacement for stock Android USB dashcam apps (such as com.fvision.camera) bundled with Jieli-based USB car cameras (VID 0x1902, PID 0x3241 / 0x3333).
+
+Designed for Android car head units and tablets:
+- Live camera preview with record, lock/protect clip, microphone mute, and snapshot controls
+- Automatic camera clock synchronization over USB
+- Optional speed stamp (reads vehicle speed on-device and sends only km/h over USB to the camera; disabled by default)
+- Built-in Camera Ownership helper to keep the stock vendor app from stealing focus on every ignition
+- Built-in Demo Mode so you can test the interface even without a camera plugged in
+
+Privacy & clean-room design:
+- Deliberately declares NO android.permission.INTERNET (the OS blocks all network traffic)
+- Zero ads, zero analytics, zero remote kill-switch or phone-home checks
+- Zero bundled vendor binaries or closed-source native libraries
+- Built with modern Kotlin and Jetpack Compose (Android 10+ / API 29+)

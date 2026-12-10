@@ -1,0 +1,6 @@
+Initial beta release (v0.1.0):
+- Clean-room USB SCSI transport for Jieli USB dashcams (VID 0x1902, PID 0x3241 / 0x3333)
+- Live view, record / protect clip / mic mute / snapshot controls, and USB clock sync
+- Optional on-device speed stamp (sends only integer km/h to the camera over USB)
+- Stock-app camera ownership helper and built-in Demo Mode
+- Zero INTERNET permission, zero trackers, pure Kotlin + Jetpack Compose

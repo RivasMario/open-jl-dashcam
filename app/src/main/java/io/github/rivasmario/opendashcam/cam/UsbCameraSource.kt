@@ -27,19 +27,29 @@ class UsbCameraSource(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
-    private val commands = Channel<(JlCamera) -> Unit>(Channel.UNLIMITED)
+    private val commands = Channel<suspend (JlCamera) -> Unit>(Channel.UNLIMITED)
     @Volatile private var lastJpeg: ByteArray? = null
+    @Volatile private var downloadCancelled = false
 
     private val _status = MutableStateFlow<CameraSource.Status>(CameraSource.Status.NoCamera)
     private val _state = MutableStateFlow(CamState())
     private val _frame = MutableStateFlow<Bitmap?>(null)
     private val _fps = MutableStateFlow(0f)
     private val _card = MutableStateFlow<Pair<Long, Long>?>(null)
+    private val _clips = MutableStateFlow<List<CameraClip>>(emptyList())
+    private val _clipsLoading = MutableStateFlow(false)
+    private val _clipsError = MutableStateFlow<String?>(null)
+    private val _download = MutableStateFlow<CameraSource.DownloadState>(CameraSource.DownloadState.Idle)
+
     override val card = _card.asStateFlow()
     override val status = _status.asStateFlow()
     override val state = _state.asStateFlow()
     override val frame = _frame.asStateFlow()
     override val fps = _fps.asStateFlow()
+    override val clips = _clips.asStateFlow()
+    override val clipsLoading = _clipsLoading.asStateFlow()
+    override val clipsError = _clipsError.asStateFlow()
+    override val download = _download.asStateFlow()
     override fun latestJpeg() = lastJpeg
 
     override fun start() {
@@ -48,6 +58,7 @@ class UsbCameraSource(
     }
 
     override fun stop() {
+        downloadCancelled = true
         job?.cancel(); job = null
     }
 
@@ -87,7 +98,10 @@ class UsbCameraSource(
         var windowStart = System.nanoTime()
         var failures = 0
         while (scope.isActive) {
-            while (true) { val c = commands.tryReceive().getOrNull() ?: break; runCatching { c(cam) } }
+            while (true) {
+                val c = commands.tryReceive().getOrNull() ?: break
+                runCatching { c(cam) }
+            }
             val poll = try { cam.poll() } catch (e: Exception) { if (++failures > 10) throw e; null }
             if (poll == null) { delay(10); continue }
             failures = 0
@@ -105,7 +119,7 @@ class UsbCameraSource(
         }
     }
 
-    private fun send(c: (JlCamera) -> Unit) { commands.trySend(c) }
+    private fun send(c: suspend (JlCamera) -> Unit) { commands.trySend(c) }
 
     override fun setRecording(on: Boolean) = send { it.setRecording(on) }
     override fun setLocked(on: Boolean) = send { it.setLocked(on) }
@@ -113,6 +127,154 @@ class UsbCameraSource(
     override fun takePicture() = send { it.takePicture() }
     override fun syncClock() = send { doSyncClock(it) }
     override fun setSpeedKmh(kmh: Int) = send { it.setSpeedKmh(kmh) }
+
+    override fun formatSd() = send { cam ->
+        cam.formatSd()
+        _clips.value = emptyList()
+        delay(500)
+        _card.value = runCatching { cam.cardSize() }.getOrNull()
+    }
+
+    override fun refreshClips() {
+        _clipsLoading.value = true
+        _clipsError.value = null
+        send { cam ->
+            val wasRecording = pauseRecording(cam)
+            try {
+                val fresh = cam.pollStateOnly() ?: _state.value
+                _state.value = fresh
+                if (!fresh.sdPresent) {
+                    _clips.value = emptyList()
+                    _clipsError.value = "No SD card detected in the camera."
+                    return@send
+                }
+                if (fresh.fileCount <= 0) {
+                    _clips.value = emptyList()
+                    return@send
+                }
+                // Board v0 with > 42 files requires playback mode before reading cmdRead directly.
+                val needsPlaybackMode = !cam.boardV1 && fresh.fileCount * Protocol.FILE_ENTRY_SIZE > 0xFF
+                if (needsPlaybackMode) {
+                    cam.setPlaybackMode(true)
+                    waitForMode(cam, playback = true)
+                }
+                try {
+                    _clips.value = cam.listClips(fresh.fileCount)
+                } finally {
+                    if (needsPlaybackMode) runCatching { cam.setLiveMode() }
+                }
+            } catch (e: Exception) {
+                _clipsError.value = e.message ?: "Could not read clip list"
+            } finally {
+                if (wasRecording) runCatching { cam.setRecording(true) }
+                _clipsLoading.value = false
+            }
+        }
+    }
+
+    override fun deleteClip(clip: CameraClip) = send { cam ->
+        val wasRecording = pauseRecording(cam)
+        try {
+            cam.deleteFile(clip.name)
+            _clips.value = _clips.value.filterNot { it.name == clip.name && it.index == clip.index }
+            _card.value = runCatching { cam.cardSize() }.getOrNull()
+        } catch (e: Exception) {
+            _clipsError.value = e.message ?: "Could not delete ${clip.name}"
+        } finally {
+            if (wasRecording) runCatching { cam.setRecording(true) }
+        }
+    }
+
+    override fun toggleClipLock(clip: CameraClip) = send { cam ->
+        val wasRecording = pauseRecording(cam)
+        try {
+            cam.togglePlaybackLock(clip.name)
+            val newKind = if (clip.isLocked) ClipKind.VIDEO else ClipKind.LOCKED_VIDEO
+            val newName = when {
+                clip.name.startsWith("MOV") -> clip.name.replaceFirst("MOV", "LOK")
+                clip.name.startsWith("MOB") -> clip.name.replaceFirst("MOB", "LOB")
+                clip.name.startsWith("LOK") -> clip.name.replaceFirst("LOK", "MOV")
+                clip.name.startsWith("LOB") -> clip.name.replaceFirst("LOB", "MOB")
+                else -> clip.name
+            }
+            _clips.value = _clips.value.map {
+                if (it.name == clip.name && it.index == clip.index) it.copy(name = newName, kind = newKind) else it
+            }
+        } catch (e: Exception) {
+            _clipsError.value = e.message ?: "Could not change protection for ${clip.name}"
+        } finally {
+            if (wasRecording) runCatching { cam.setRecording(true) }
+        }
+    }
+
+    override fun downloadClip(clip: CameraClip, openSink: (CameraClip) -> DownloadSink) {
+        if (_download.value is CameraSource.DownloadState.Running) return
+        downloadCancelled = false
+        _download.value = CameraSource.DownloadState.Running(clip.name, 0L, 0L)
+        send { cam ->
+            val wasRecording = pauseRecording(cam)
+            var sink: DownloadSink? = null
+            try {
+                val target = openSink(clip)
+                sink = target
+                cam.downloadClip(
+                    name = clip.name,
+                    onChunk = { buf, len -> target.write(buf, 0, len) },
+                    onProgress = { done, total ->
+                        _download.value = CameraSource.DownloadState.Running(clip.name, done, total)
+                    },
+                    isCancelled = { downloadCancelled },
+                )
+                target.finish()
+                _download.value = CameraSource.DownloadState.Done(clip.name, target.displayLocation)
+            } catch (_: DownloadCancelledException) {
+                runCatching { sink?.abort() }
+                _download.value = CameraSource.DownloadState.Idle
+            } catch (e: Exception) {
+                runCatching { sink?.abort() }
+                _download.value = CameraSource.DownloadState.Failed(clip.name, e.message ?: "Download failed")
+            } finally {
+                if (wasRecording) runCatching { cam.setRecording(true) }
+            }
+        }
+    }
+
+    override fun cancelDownload() {
+        downloadCancelled = true
+    }
+
+    override fun clearDownloadStatus() {
+        if (_download.value !is CameraSource.DownloadState.Running) {
+            _download.value = CameraSource.DownloadState.Idle
+        }
+    }
+
+    private suspend fun pauseRecording(cam: JlCamera): Boolean {
+        val current = cam.pollStateOnly() ?: _state.value
+        _state.value = current
+        if (!current.recording) return false
+        runCatching { cam.setRecording(false) }
+        repeat(15) {
+            delay(100)
+            val s = cam.pollStateOnly()
+            if (s != null) {
+                _state.value = s
+                if (!s.recording) return true
+            }
+        }
+        return true
+    }
+
+    private suspend fun waitForMode(cam: JlCamera, playback: Boolean) {
+        repeat(15) {
+            delay(100)
+            val s = cam.pollStateOnly()
+            if (s != null) {
+                _state.value = s
+                if (s.playback == playback) return
+            }
+        }
+    }
 
     private fun doSyncClock(cam: JlCamera) {
         val t = LocalDateTime.now()
