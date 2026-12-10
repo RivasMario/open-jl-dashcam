@@ -22,6 +22,7 @@ The stock app (`com.fvision.camera` 1108_v3.0.1) does more than show the camera 
 | [`PROTOCOL.md`](PROTOCOL.md) | The USB protocol: SCSI `READ(10)`/`WRITE(10)` to magic LBAs on bulk endpoints `0x01`/`0x81`. Covers the probe, LBA map, command framing, opcode table, streaming loop and state-block fields. |
 | [`DESIGN.md`](DESIGN.md) | Plan for the replacement app: no `INTERNET` permission, minimal permissions, no auto-launch, no native vendor code. |
 | `tools/resolve_pic.py` | Resolves Ghidra `DAT_x + 0xY` PIC expressions in ARM `.so` decompiles to GOT symbol names. |
+| [`docs/head-unit-findings.md`](docs/head-unit-findings.md) | Post-game analysis of the ATOTO head unit and the dashcam app: phone-home, remote blackout switch, ADB exposure, tracking, China-region defaults. |
 | `tools/ghidra/*.java` | Headless Ghidra scripts: dump JNI exports plus callees, decompile by name or address, list functions. |
 
 This repo contains **no vendor code or binaries**. Everything is an original description or original tooling. To reproduce the analysis, pull the APK from your own head unit (`adb shell pm path com.fvision.camera`, then `adb pull`) and run the Ghidra scripts against `lib/armeabi-v7a/libuvccamera-lib.so`.
