@@ -209,3 +209,11 @@ Vendor sequence (`MainActivity` then `VideoPlayActivity`): stop recording (op 1)
 Status bits (16-bit little-endian at offset 0): `0x8000` playback mode, `0x4000` recording, `0x2000` locked, `0x1000` playing, `0x0800` watermark, `0x0400` muted, `0x0200` SD present, `0x0100` taking picture, `0x0080` motion detect, `0x0040` formatting, `0x0020` playlist ready.
 
 On an ATOTO head unit with firmware `0416_v4.8P`, our first attempt left `frameSeq` frozen with flags `0x0A10` (no playback, no recording). `SET_MODE 0`, `PLAY 0` and `SET_REC 1` restored recording but not the preview. A camera power cycle is the likely fix. (?)
+
+### Playback status block (field notes, 2026-12-10)
+
+- In playback (flag `0x8000`) the u32 at `0x14` no longer holds `0x2000`/`0`: it carries clip audio. Parsers that reject the block on that value never see playback mode and the picture appears frozen.
+- Frame size at `0x0C` can be `0` between clips.
+- u16 at `0x02` = clip length in seconds, u16 at `0x04` = position in seconds (playback only).
+- Enter order: recording off, `SET_MODE 1`, wait for playback + not recording + plist ready (`0x0020`), then `PLAY_FILE <name>`, then `PLAY 1`; re-send `PLAY 1` until `0x1000` shows.
+- The app returns to live + recording when the clip ends or no picture arrives for 8 s.

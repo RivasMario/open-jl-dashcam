@@ -155,6 +155,7 @@ class JlCamera(private val io: SectorIo) {
         val state = CamState.parse(info) ?: run { diag("info rejected"); return null }
         if (state.frameSeq == lastFrameSeq) { diag("same seq ${state.frameSeq}"); return Poll(state, null) }
         lastFrameSeq = state.frameSeq
+        if (state.frameSize == 0) return Poll(state, null)
 
         val want = Protocol.frameReadLen(state.frameSize)
         var got = 0

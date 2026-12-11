@@ -329,6 +329,9 @@ data class CamState(
     val plistReady: Boolean = false,
     val tfOk: Boolean = true,
     val fileCount: Int = 0,
+    /** Playback clip length and position in seconds (status bytes 2 and 4); -1 when unknown. */
+    val totalTime: Int = -1,
+    val curTime: Int = -1,
     val frameSize: Int = 0,
     val frameSeq: Int = 0,
     val audioFlag: Int = 0,
@@ -344,9 +347,13 @@ data class CamState(
             val flags = Protocol.le16(b, 0)
             val size = Protocol.le32(b, 0x0C)
             val audio = Protocol.le32(b, 0x14)
-            if (audio != 0x2000 && audio != 0) return null
-            if (size == 0 || size !in 1..Protocol.MAX_FRAME) return null
             if (flags == 0) return null
+            // In playback the camera reuses the audio word for clip audio and may report no frame
+            // between clips, so only live-mode blocks get the strict sanity checks.
+            val inPlayback = flags and 0x8000 != 0
+            if (!inPlayback && audio != 0x2000 && audio != 0) return null
+            if (size !in 0..Protocol.MAX_FRAME) return null
+            if (size == 0 && !inPlayback) return null
             val fw = buildString(12) {
                 for (i in 0x1C until 0x28) {
                     val c = b[i].toInt() and 0xFF
@@ -366,6 +373,8 @@ data class CamState(
                 plistReady = flags and 0x0020 != 0,
                 tfOk = flags and 0x0010 == 0,
                 fileCount = Protocol.le16(b, 0x08),
+                totalTime = if (inPlayback) Protocol.le16(b, 0x02) else -1,
+                curTime = if (inPlayback) Protocol.le16(b, 0x04) else -1,
                 frameSize = size,
                 frameSeq = Protocol.le32(b, 0x10),
                 audioFlag = audio,

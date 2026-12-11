@@ -116,6 +116,8 @@ class UsbCameraSource(
                 runCatching { c(cam) }
             }
             val poll = try { cam.poll() } catch (e: Exception) { if (++failures > 10) throw e; null }
+            if (poll != null && poll.jpeg != null) lastFrameAt = System.nanoTime()
+            if (_playingClip.value != null) playbackWatchdog(cam, poll?.state)
             if (poll == null) { delay(10); continue }
             failures = 0
             _state.value = poll.state
@@ -140,6 +142,28 @@ class UsbCameraSource(
                 _fps.value = frames * 1e9f / (now - windowStart); frames = 0; windowStart = now
             }
         }
+    }
+
+    private var lastFrameAt = System.nanoTime()
+    private var playbackSince = 0L
+    private var notPlayingSince = 0L
+
+    /**
+     * Playback safety net: return to live + recording when the clip ends, or when no picture has
+     * arrived for 8 s (camera stuck in playback). Recording must not stay off while driving.
+     */
+    private suspend fun playbackWatchdog(cam: JlCamera, s: CamState?) {
+        val now = System.nanoTime()
+        if (now - playbackSince < 3_000_000_000L) return
+        val stalled = now - maxOf(lastFrameAt, playbackSince) > 8_000_000_000L
+        val ended = s != null && !s.playing && !_playbackPaused.value
+        notPlayingSince = if (ended) (if (notPlayingSince == 0L) now else notPlayingSince) else 0L
+        val endedLong = notPlayingSince != 0L && now - notPlayingSince > 2_000_000_000L
+        if (!stalled && !endedLong) return
+        android.util.Log.w("JlCamera", if (stalled) "playback stalled; back to live" else "clip ended; back to live")
+        if (stalled) _clipsError.value = "Playback stalled, back to live"
+        notPlayingSince = 0L
+        leavePlayback(cam)
     }
 
     private fun send(c: suspend (JlCamera) -> Unit) { commands.trySend(c) }
@@ -180,7 +204,7 @@ class UsbCameraSource(
                 val needsPlaybackMode = !cam.boardV1 && fresh.fileCount * Protocol.FILE_ENTRY_SIZE > 0xFF
                 if (needsPlaybackMode) {
                     cam.setPlaybackMode(true)
-                    waitForMode(cam, playback = true)
+                    waitFor(cam, 1500) { it.playback }
                 }
                 try {
                     _clips.value = cam.listClips(fresh.fileCount)
@@ -212,26 +236,27 @@ class UsbCameraSource(
     override fun playClip(clip: CameraClip) = send { cam ->
         if (_playingClip.value == null) resumeRecordingAfterPlayback = pauseRecording(cam)
         try {
-            android.util.Log.d("JlCamera", "mode=" + (cam.setPlaybackMode(true) != null))
-            waitForMode(cam, playback = true)
-            android.util.Log.d("JlCamera", "playback flag=" + (cam.pollStateOnly()?.playback))
-            android.util.Log.d("JlCamera", "select=" + (cam.selectPlaybackFile(clip.name) != null))
-            android.util.Log.d("JlCamera", "play=" + (cam.setPlaying(true) != null))
-            // The vendor app re-sends PLAY when the camera has not reported "playing" yet.
-            repeat(10) {
-                delay(150)
-                val s = cam.pollStateOnly() ?: return@repeat
-                _state.value = s
-                if (s.playing) return@repeat
-                if (it == 3 || it == 7) cam.setPlaying(true)
-            }
-            android.util.Log.d("JlCamera", "after play: mode=${_state.value.playback} playing=${_state.value.playing}")
+            // Same order as the camera expects: recording off, playback mode on, then wait until the
+            // camera reports playback + not recording + clip list ready before naming a file.
+            if (_state.value.playback.not()) cam.setPlaybackMode(true)
+            val ready = waitFor(cam, 5000) { it.playback && !it.recording && it.plistReady }
+                ?: throw IllegalStateException("Camera did not enter playback mode")
+            android.util.Log.d("JlCamera", "playback ready flags files=${ready.fileCount}")
+            cam.selectPlaybackFile(clip.name)
+            delay(200)
+            cam.setPlaying(true)
+            var tries = 0
+            waitFor(cam, 3000) { s ->
+                if (!s.playing && ++tries % 5 == 0) runCatching { cam.setPlaying(true) }
+                s.playing
+            } ?: throw IllegalStateException("Camera would not start ${clip.name}")
             _playingClip.value = clip.name
             _playbackPaused.value = false
+            playbackSince = System.nanoTime()
         } catch (e: Exception) {
+            android.util.Log.w("JlCamera", "playClip failed: ${e.message}")
             _clipsError.value = e.message ?: "Could not play ${clip.name}"
-            runCatching { cam.setLiveMode() }
-            if (resumeRecordingAfterPlayback) runCatching { cam.setRecording(true) }
+            leavePlayback(cam)
         }
     }
 
@@ -241,12 +266,15 @@ class UsbCameraSource(
         _playbackPaused.value = paused
     }
 
-    override fun stopPlayback() = send { cam ->
+    override fun stopPlayback() = send { cam -> leavePlayback(cam) }
+
+    /** Back to live view and always back to recording: playback must never leave the car unrecorded. */
+    private suspend fun leavePlayback(cam: JlCamera) {
         runCatching { cam.setPlaying(false) }
-        runCatching { cam.setLiveMode(); waitForMode(cam, playback = false) }
+        runCatching { cam.setLiveMode(); waitFor(cam, 2000) { !it.playback } }
         _playingClip.value = null
         _playbackPaused.value = false
-        runCatching { cam.setRecording(true) }
+        runCatching { if (cam.pollStateOnly()?.recording != true) cam.setRecording(true) }
         resumeRecordingAfterPlayback = false
     }
 
@@ -330,15 +358,15 @@ class UsbCameraSource(
         return true
     }
 
-    private suspend fun waitForMode(cam: JlCamera, playback: Boolean) {
-        repeat(15) {
-            delay(100)
+    /** Polls status every 100 ms until [ok] holds or [timeoutMs] passes; returns the matching state. */
+    private suspend fun waitFor(cam: JlCamera, timeoutMs: Long, ok: (CamState) -> Boolean): CamState? {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
             val s = cam.pollStateOnly()
-            if (s != null) {
-                _state.value = s
-                if (s.playback == playback) return
-            }
+            if (s != null) { _state.value = s; if (ok(s)) return s }
+            delay(100)
         }
+        return null
     }
 
     private fun doSyncClock(cam: JlCamera) {

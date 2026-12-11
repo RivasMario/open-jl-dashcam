@@ -122,6 +122,16 @@ class ProtocolTest {
         assertNull(CamState.parse(b))
     }
 
+    @Test fun playbackBlockKeepsAudioWordAndClipTimes() {
+        val b = ByteArray(512)
+        b[1] = 0x90.toByte(); b[0] = 0x20             // playback + playing + plist ready
+        b[2] = 60; b[4] = 12                          // clip 60 s, at 12 s
+        b[0x14] = 0x40; b[0x15] = 0x1F                // audio word carries clip audio
+        val s = CamState.parse(b)!!                   // frame size 0 allowed between clips
+        assertTrue(s.playback); assertTrue(s.playing); assertTrue(s.plistReady)
+        assertEquals(60, s.totalTime); assertEquals(12, s.curTime); assertEquals(0, s.frameSize)
+    }
+
     @Test fun cswResidueAndBoundsChecks() {
         val csw = hex("55534253 50EAB474 10000000 00")
         assertEquals(16, Protocol.cswResidue(csw, 13))
