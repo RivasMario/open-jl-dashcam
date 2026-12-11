@@ -86,6 +86,9 @@ class UsbCameraSource(
                 runCatching { cam.setLiveMode() }
                 if (syncClockOnConnect()) runCatching { doSyncClock(cam) }
                 runCatching { cam.setWatermark(watermarkOnConnect()) }
+                // A dashcam must record. Leftover state (e.g. an interrupted playback) can leave it stopped.
+                runCatching { cam.setPlaying(false) }
+                runCatching { if (cam.pollStateOnly()?.recording == false) cam.setRecording(true) }
                 val uid = runCatching { cam.readUid() }.getOrNull()
                 _card.value = runCatching { cam.cardSize() }.getOrNull()
                 _status.value = CameraSource.Status.Live(uid, demo = false)
@@ -104,6 +107,9 @@ class UsbCameraSource(
         var frames = 0
         var windowStart = System.nanoTime()
         var failures = 0
+        var lastSeq = -1
+        var seqSince = System.nanoTime()
+        var recoveries = 0
         while (scope.isActive) {
             while (true) {
                 val c = commands.tryReceive().getOrNull() ?: break
@@ -113,6 +119,16 @@ class UsbCameraSource(
             if (poll == null) { delay(10); continue }
             failures = 0
             _state.value = poll.state
+            // Frozen picture outside playback: kick the camera back to live mode (and recording).
+            if (poll.state.frameSeq != lastSeq) { lastSeq = poll.state.frameSeq; seqSince = System.nanoTime(); recoveries = 0 }
+            else if (_playingClip.value == null && System.nanoTime() - seqSince > 5_000_000_000L && recoveries < 3) {
+                recoveries++
+                seqSince = System.nanoTime()
+                android.util.Log.w("JlCamera", "frames stalled; forcing live mode (attempt $recoveries)")
+                runCatching { cam.setPlaying(false) }
+                runCatching { cam.setPlaybackMode(false) }
+                runCatching { if (cam.pollStateOnly()?.recording == false) cam.setRecording(true) }
+            }
             val jpeg = poll.jpeg
             if (jpeg == null) { delay(20); continue }
             val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: continue
@@ -221,7 +237,7 @@ class UsbCameraSource(
         runCatching { cam.setLiveMode(); waitForMode(cam, playback = false) }
         _playingClip.value = null
         _playbackPaused.value = false
-        if (resumeRecordingAfterPlayback) runCatching { cam.setRecording(true) }
+        runCatching { cam.setRecording(true) }
         resumeRecordingAfterPlayback = false
     }
 
