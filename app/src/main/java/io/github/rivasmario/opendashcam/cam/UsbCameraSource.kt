@@ -217,6 +217,15 @@ class UsbCameraSource(
             android.util.Log.d("JlCamera", "playback flag=" + (cam.pollStateOnly()?.playback))
             android.util.Log.d("JlCamera", "select=" + (cam.selectPlaybackFile(clip.name) != null))
             android.util.Log.d("JlCamera", "play=" + (cam.setPlaying(true) != null))
+            // The vendor app re-sends PLAY when the camera has not reported "playing" yet.
+            repeat(10) {
+                delay(150)
+                val s = cam.pollStateOnly() ?: return@repeat
+                _state.value = s
+                if (s.playing) return@repeat
+                if (it == 3 || it == 7) cam.setPlaying(true)
+            }
+            android.util.Log.d("JlCamera", "after play: mode=${_state.value.playback} playing=${_state.value.playing}")
             _playingClip.value = clip.name
             _playbackPaused.value = false
         } catch (e: Exception) {

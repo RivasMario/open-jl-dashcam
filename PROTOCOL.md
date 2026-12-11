@@ -200,3 +200,12 @@ When the cam is mounted as a filesystem, the same mailboxes appear as files (`VS
   - [ ] Op 48 (`GET_CARD_SIZE`) units (MB vs KB vs sectors).
 - [x] Map ops 33–46 (file list, download, frame extraction, firmware upgrade) from static analysis.
 - [ ] `tools/jlcam.py`: pyusb proof of concept for probe, info block, one JPEG frame and the REC toggle.
+
+
+## Playback (field notes, 2026-12-10)
+
+Vendor sequence (`MainActivity` then `VideoPlayActivity`): stop recording (op 1) if the status shows recording; `SET_MODE 1` if status bit `0x8000` is clear; `PLAY_FILE` with the bare ASCII filename (no terminator); `PLAY 1`. If the status still shows bit `0x1000` (playing) clear and `save_1 == 3`, it sends `PLAY 1` again. Frames arrive through the same reader as live video.
+
+Status bits (16-bit little-endian at offset 0): `0x8000` playback mode, `0x4000` recording, `0x2000` locked, `0x1000` playing, `0x0800` watermark, `0x0400` muted, `0x0200` SD present, `0x0100` taking picture, `0x0080` motion detect, `0x0040` formatting, `0x0020` playlist ready.
+
+On an ATOTO head unit with firmware `0416_v4.8P`, our first attempt left `frameSeq` frozen with flags `0x0A10` (no playback, no recording). `SET_MODE 0`, `PLAY 0` and `SET_REC 1` restored recording but not the preview. A camera power cycle is the likely fix. (?)

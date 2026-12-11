@@ -320,6 +320,8 @@ data class CamState(
     val recording: Boolean = false,
     val locked: Boolean = false,
     val muted: Boolean = false,
+    /** Playback file is playing (not paused). Status bit 0x1000. */
+    val playing: Boolean = false,
     /** Camera burns date + speed into the video. Status bit 0x0800. */
     val watermark: Boolean = true,
     val sdPresent: Boolean = false,
@@ -357,6 +359,7 @@ data class CamState(
                 recording = flags and 0x4000 != 0,
                 locked = flags and 0x2000 != 0,
                 muted = flags and 0x0400 != 0,
+                playing = flags and 0x1000 != 0,
                 watermark = flags and 0x0800 != 0,
                 sdPresent = flags and 0x0200 != 0,
                 formatting = flags and 0x0040 != 0,
