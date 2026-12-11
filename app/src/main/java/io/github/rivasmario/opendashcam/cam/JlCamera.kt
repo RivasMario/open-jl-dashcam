@@ -175,7 +175,7 @@ class JlCamera(private val io: SectorIo) {
         val now = System.currentTimeMillis()
         if (now - lastDiag < 1000) return
         lastDiag = now
-        android.util.Log.d("JlCamera", "$msg info=${info.take(64).joinToString("") { "%02x".format(it) }}")
+        runCatching { android.util.Log.d("JlCamera", "$msg info=${info.take(64).joinToString("") { "%02x".format(it) }}") }
     }
 
     fun close() = io.close()
