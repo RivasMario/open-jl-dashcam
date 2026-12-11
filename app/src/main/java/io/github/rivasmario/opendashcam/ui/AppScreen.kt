@@ -1082,6 +1082,14 @@ private fun SettingsScreen(
             ) {
                 stampSpeed = it; onStampSpeedChanged(it)
             }
+            var mph by remember { mutableStateOf(settings.speedMph) }
+            Toggle(
+                "Speed in mph",
+                if (mph) "Speed stamp uses miles per hour. Turn off for km/h." else "Speed stamp uses km/h. Turn on for miles per hour.",
+                mph,
+            ) {
+                mph = it; settings.speedMph = it
+            }
             val canFormat = live != null && state.sdPresent && !state.formatting
             Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp),

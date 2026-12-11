@@ -46,3 +46,12 @@ Steps:
 ## Install on the head unit
 
 Install with `adb install` (or from a store), then run `adb shell pm disable-user --user 0 com.fvision.camera` so the stock app doesn't fight the new one for the USB device.
+
+## Future: off-load clips to a home server
+
+Requested 2026-12-10, not started.
+
+- When the head unit joins a chosen home Wi-Fi SSID, upload new clips (protected clips first) to the owner's own server: SMB share, WebDAV, or SFTP. No third-party cloud.
+- Notify on the head unit, and optionally on the phone through the owner's own push service, when the upload finishes.
+- Optional: upload over a cellular SIM, with a data cap and protected-clips-only by default.
+- Needs `INTERNET` and `ACCESS_NETWORK_STATE`. Ship it as an opt-in build flavour so the default app keeps zero network permissions.

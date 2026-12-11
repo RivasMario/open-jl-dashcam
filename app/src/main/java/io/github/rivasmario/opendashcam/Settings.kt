@@ -22,6 +22,11 @@ class Settings(ctx: Context) {
         get() = p.getBoolean("stamp_speed", false)
         set(v) = p.edit().putBoolean("stamp_speed", v).apply()
 
+    /** Speed stamp units. Defaults to mph where the device locale uses miles (US, UK, Liberia, Myanmar). */
+    var speedMph: Boolean
+        get() = p.getBoolean("speed_mph", java.util.Locale.getDefault().country in setOf("US", "GB", "LR", "MM"))
+        set(v) = p.edit().putBoolean("speed_mph", v).apply()
+
     var demoMode: Boolean
         get() = p.getBoolean("demo", false)
         set(v) = p.edit().putBoolean("demo", v).apply()

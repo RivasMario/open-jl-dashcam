@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
         // Screenshot / demo hook: `adb shell am start -n ... --ez demo true`
         if (intent?.hasExtra("demo") == true) settings.demoMode = intent.getBooleanExtra("demo", false)
         source = makeSource()
-        speed = SpeedFeed(this) { kmh -> source.setSpeedKmh(kmh) }
+        speed = SpeedFeed(this, { settings.speedMph }) { v -> source.setSpeedKmh(v) }
 
         setContent {
             AppScreen(
