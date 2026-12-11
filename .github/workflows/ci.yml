@@ -36,17 +36,45 @@ jobs:
           cache: gradle
       - name: Make gradlew executable
         run: chmod +x gradlew
-      - name: Run unit tests and build APK + AAB
-        run: ./gradlew testDebugUnitTest assembleDebug assembleRelease bundleRelease
+      - name: Run unit tests and build offline + sync variants
+        run: ./gradlew testOfflineDebugUnitTest testSyncDebugUnitTest assembleOfflineDebug assembleOfflineRelease bundleOfflineRelease assembleSyncRelease
+      - name: Verify offline merged manifests have zero network permissions
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          ns = "{http://schemas.android.com/apk/res/android}name"
+          forbidden = {
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_WIFI_STATE",
+          }
+          manifests = sorted(
+              list(pathlib.Path("app/build/intermediates/merged_manifests/offlineDebug").rglob("AndroidManifest.xml"))
+              + list(pathlib.Path("app/build/intermediates/merged_manifests/offlineRelease").rglob("AndroidManifest.xml"))
+          )
+          if not manifests:
+              sys.exit("ERROR: No merged offline manifests found!")
+          for m in manifests:
+              perms = {el.attrib.get(ns) for el in ET.parse(m).findall("uses-permission")}
+              print(f"{m}: {sorted(p for p in perms if p)}")
+              bad = perms & forbidden
+              if bad:
+                  sys.exit(f"ERROR: Forbidden network permission(s) {sorted(bad)} in {m}")
+          print("OK: offline manifests contain zero network permissions.")
+          EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: app-offline-debug-apk
+          path: app/build/outputs/apk/offline/debug/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: app-offline-release-apk
+          path: app/build/outputs/apk/offline/release/*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: app-release-aab
-          path: app/build/outputs/bundle/release/*.aab
+          name: app-offline-release-aab
+          path: app/build/outputs/bundle/offlineRelease/*.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-sync-release-apk
+          path: app/build/outputs/apk/sync/release/*.apk

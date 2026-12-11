@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Open Dashcam Sync</string>
+    <string name="app_tagline">USB dashcam viewer with opt-in home-server clip off-load.</string>
+</resources>

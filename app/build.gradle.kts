@@ -12,8 +12,22 @@ android {
         applicationId = "io.github.rivasmario.opendashcam"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
+    }
+
+    flavorDimensions += "network"
+    productFlavors {
+        create("offline") {
+            dimension = "network"
+            isDefault = true
+            applicationId = "io.github.rivasmario.opendashcam"
+        }
+        create("sync") {
+            dimension = "network"
+            applicationIdSuffix = ".sync"
+            versionNameSuffix = "-sync"
+        }
     }
 
     // Release key lives outside the repo; its path and password come from ~/.gradle/gradle.properties.

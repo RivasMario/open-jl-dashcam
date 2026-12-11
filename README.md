@@ -34,7 +34,7 @@
     </td>
     <td>
       <ol>
-        <li>Download <code>open-dashcam-*.apk</code> from <a href="https://github.com/RivasMario/open-jl-dashcam/releases/latest"><strong>Releases</strong></a> (or scan the QR code) and install it on your head unit (<code>adb install open-dashcam-*.apk</code>).</li>
+        <li>Download <code>open-dashcam-v0.3.0.apk</code> (default offline) or <code>open-dashcam-v0.3.0-sync.apk</code> (opt-in home-server sync) from <a href="https://github.com/RivasMario/open-jl-dashcam/releases/latest"><strong>Releases</strong></a> (or scan the QR code) and install it on your head unit (<code>adb install open-dashcam-v0.3.0.apk</code>).</li>
         <li>Disable the stock FVision app so it stops fighting for USB access: <code>adb shell pm disable-user --user 0 com.fvision.camera</code> (or use <strong>Settings &rarr; Camera ownership</strong> inside the app).</li>
         <li>Plug in your USB dashcam and choose <strong>Open Dashcam &rarr; Always</strong>.</li>
       </ol>
@@ -45,7 +45,16 @@
   </tr>
 </table>
 
-> **Beta status (`v0.2.0`):** Builds cleanly, passes all Kotlin &amp; Python unit tests, and includes a built-in **Demo Mode** (live feed + mock SD clips). **Live camera hardware verification is next** — reports and `lsusb -v` / `usbmon` captures from different camera models are very welcome!
+> **Verified on real hardware (`v0.3.0`):** Tested live on an ATOTO Android head unit with a Jieli `0416_v4.8P` USB dashcam — live MJPEG preview, automatic recording on connect, on-camera clip playback, Clip Browser + MediaStore download, `mph`/`km/h` speed stamp &amp; GPS speed log, and camera stamp toggle all verified on the wire. Built-in **Demo Mode** (live feed + mock SD clips) is also included for testing without a camera. Reports and `lsusb -v` / `usbmon` captures from additional Jieli camera models are welcome!
+
+### Build Flavors
+
+Two signed APKs are published for each release so users who want a strict OS-enforced airgap never have to accept a network permission:
+
+| Flavor | APK | Network Permission | Best For |
+|---|---|---|---|
+| **Default (`offline`)** | `open-dashcam-v0.3.0.apk` | **None** — zero `INTERNET` permission in the manifest | Maximum privacy &amp; strictly offline head units |
+| **Opt-in (`sync`)** | `open-dashcam-v0.3.0-sync.apk` | `INTERNET` (only to your own configured URLs) | Optional home-server **WebDAV** auto-upload on your home Wi-Fi SSID (protected `LOK` clips first, optional cellular byte cap, optional `ntfy`/webhook push notification, **zero third-party cloud**) |
 
 ---
 
@@ -55,7 +64,7 @@ Static and runtime analysis of `com.fvision.camera` (Huiying `1108_v3.0.1`) reve
 
 | Behavior | Stock FVision App (`com.fvision.camera`) | **Open Dashcam** |
 |---|---|---|
-| **Internet permission** | Yes — sends camera UID, model &amp; Android version over **plaintext HTTP** to `huiying616.com` | **None** — OS blocks every network socket |
+| **Internet permission** | Yes — sends camera UID, model &amp; Android version over **plaintext HTTP** to `huiying616.com` | **None** in default `offline` APK (opt-in `sync` APK talks only to your own WebDAV/ntfy server) |
 | **Remote kill / blackout switch** | Server can reply `is_sanction=1` to black out your live video feed | **Impossible** — completely offline |
 | **Unsigned self-updater** | Downloads APKs over plaintext HTTP with `REQUEST_INSTALL_PACKAGES` | **None** |
 | **Hijacks your screen on ignition** | Launches full screen on top of CarPlay / Android Auto / Maps every drive | **Never** (opt-in only, off by default) |
@@ -75,11 +84,12 @@ Static and runtime analysis of `com.fvision.camera` (Huiying `1108_v3.0.1`) reve
 
 ## Features
 
-- **Live view &amp; car-safe controls:** Large touch targets for Record on/off, Lock/protect clip, Mic mute, and Snapshot.
-- **Clip Browser (`v0.2.0`):** List SD card recordings (All / Locked / Photos), download clips directly to `Download/OpenDashcam` or `Pictures/OpenDashcam` via MediaStore, lock/protect clips, and delete clips with confirmation.
+- **Live view &amp; car-safe controls:** Large touch targets for Record on/off, Lock/protect clip, Mic mute, Snapshot, and automatic recording on camera connect.
+- **Clip Browser &amp; Playback (`v0.3.0`):** Browse SD card recordings (All / Locked / Photos), play clips directly from the camera, download clips to `Download/OpenDashcam` or `Pictures/OpenDashcam` via MediaStore, lock/protect clips, and delete clips with confirmation.
 - **SD Card Format:** Two-step confirmation dialog in Settings.
-- **Automatic clock sync &amp; optional speed stamp:** Syncs camera clock over USB; if you opt in to speed stamp, only the integer km/h value is sent locally over USB (never coordinates, never online).
-- **PC Prototype CLI (`tools/jlcam.py`):** Probe camera, inspect status, capture JPEG frames, and inspect protocol packets from Linux/Windows/macOS.
+- **Automatic clock sync, `mph`/`km/h` speed stamp &amp; GPS speed log:** Syncs camera clock over USB; toggle the camera's on-video date/speed watermark, display live speed in `mph` or `km/h` with an on-device GPS speed log, and optionally send only the integer km/h value locally over USB to the camera (never coordinates, never online).
+- **Opt-in Home-Server Sync (`sync` flavor):** Auto-uploads clips over WebDAV when your head unit joins your home Wi-Fi SSID (protected clips uploaded first, optional cellular upload cap, optional `ntfy`/webhook push alerts, zero third-party cloud).
+- **PC Prototype CLI (`tools/jlcam.py`):** Probe camera, inspect live/playback status, capture JPEG frames, list/download/lock/delete SD clips, and inspect protocol packets offline from Linux/Windows/macOS.
 
 ---
 
@@ -98,10 +108,10 @@ This repo also includes **[`tools/atoto_audit.py`](tools/atoto_audit.py)** (zero
 
 | File | What |
 |---|---|
-| `app/` | Pure Kotlin + Jetpack Compose Android app (zero `INTERNET` permission) |
-| [`PROTOCOL.md`](PROTOCOL.md) | Clean-room Jieli USB SCSI `READ(10)`/`WRITE(10)` protocol spec (probe, LBA map, streaming, ops 0–48) |
+| `app/` | Pure Kotlin + Jetpack Compose Android app (`offline` flavor with zero `INTERNET` permission + opt-in `sync` WebDAV flavor) |
+| [`PROTOCOL.md`](PROTOCOL.md) | Clean-room Jieli USB SCSI `READ(10)`/`WRITE(10)` protocol spec (probe, LBA map, streaming, playback, ops 0–48) |
 | [`DESIGN.md`](DESIGN.md) | Security rules and replacement app architecture |
-| [`tools/jlcam.py`](tools/jlcam.py) | PC/laptop Python CLI (`probe`, `status`, `cmd`, `grab`, `stream`, offline `demo-parse`) |
+| [`tools/jlcam.py`](tools/jlcam.py) | PC/laptop Python CLI (`probe`, `status`, `cmd`, `grab`, `stream`, `list-clips`, `download`, `lock-clip`, `delete`, offline `demo-parse`) |
 | [`tools/atoto_audit.py`](tools/atoto_audit.py) | Offline APK spyware scanner + reversible ADB debloat/restore CLI (NWD &amp; FYT) |
 | [`docs/ATOTO_HARDENING.md`](docs/ATOTO_HARDENING.md) | Step-by-step ATOTO privacy hardening, ADB lockdown, and hotspot pcap guide |
 | [`docs/head-unit-findings.md`](docs/head-unit-findings.md) | Field security audit of an ATOTO ASR8662 head unit and `com.fvision.camera` |
@@ -113,7 +123,8 @@ This repository contains **no vendor code or binaries**. Everything is an origin
 ## Build From Source
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug   # JDK 17+ and Android SDK (platform 35)
+./gradlew testOfflineDebugUnitTest assembleOfflineDebug   # default zero-INTERNET flavor
+./gradlew testSyncDebugUnitTest assembleSyncDebug         # opt-in home-server WebDAV sync flavor
 python -m pytest tools/test_jlcam.py tools/test_atoto_audit.py -v
 ```
 

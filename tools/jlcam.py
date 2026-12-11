@@ -14,13 +14,13 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from enum import IntEnum
+from enum import Enum, IntEnum
 import json
 from pathlib import Path
 import struct
 import sys
 import time
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 # Optional pyusb import so offline protocol logic and unit tests need no deps.
 try:  # pragma: no cover - exercised on live hardware or mocked in tests
@@ -49,6 +49,11 @@ MAX_FRAME = 0x4B000  # 307,200 bytes
 CHUNK = 0x10000  # 64 KiB per READ(10) chunk for frame data
 MAX_XFER = 0x4000  # 16 KiB per USB bulk transfer
 AUDIO_CHUNK = 0x2000
+FILE_ENTRY_SIZE = 6  # packed 6-byte directory record from GET_FILE_LIST (op 42)
+MAX_FILE_LIST_ENTRIES = 4096
+FILE_CHUNK_SIZE = 8192  # standard chunk size for op 40 / op 45 file reads (8 KiB)
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB sanity cap
+MAX_FILENAME_LEN = 64
 REPLY_THRESHOLD = 22  # ops > 22 return a reply in cmd_read
 
 SCSI_READ_10 = 0x28
@@ -105,6 +110,19 @@ class Op(IntEnum):
     SET_VIDEO_DURATION = 29
     GET_VIDEO_DURATION = 30
     GET_ADAS_TYPE = 31
+    OPEN_UPGRADE_WRITE = 33
+    WRITE_UPGRADE_DATA = 35
+    CLOSE_UPGRADE_WRITE = 36
+    CHECK_UPGRADE_FILE = 37
+    START_UPGRADE = 38
+    OPEN_FILE_READ = 39
+    READ_FILE_CHUNK = 40
+    CLOSE_FILE_READ = 41
+    GET_FILE_LIST = 42
+    OPEN_VIDEO_FRAME = 43
+    SEEK_VIDEO_FRAME = 44
+    READ_VIDEO_FRAME_CHUNK = 45
+    CLOSE_VIDEO_FRAME = 46
     SET_SPEED = 47
     GET_CARD_SIZE = 48
 
@@ -361,6 +379,173 @@ def is_jpeg(frame: bytes | bytearray) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# SD card directory records & filename validation (matched to Protocol.kt)
+# ---------------------------------------------------------------------------
+
+
+class ClipKind(str, Enum):
+    """Clip classification from bits 12-15 of typeAndSeq in 6-byte directory records."""
+
+    VIDEO = "VIDEO"
+    LOCKED_VIDEO = "LOCKED_VIDEO"
+    PHOTO = "PHOTO"
+    OTHER = "OTHER"
+
+
+@dataclass(frozen=True)
+class CameraClip:
+    """One clip or photo listed in the camera's SD card directory."""
+
+    index: int
+    name: str
+    kind: ClipKind
+    rear_channel: bool
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+
+    @property
+    def is_locked(self) -> bool:
+        return self.kind == ClipKind.LOCKED_VIDEO
+
+    @property
+    def is_photo(self) -> bool:
+        return self.kind == ClipKind.PHOTO
+
+    def formatted_timestamp(self) -> str:
+        return (
+            f"{self.year:04d}-{self.month:02d}-{self.day:02d} "
+            f"{self.hour:02d}:{self.minute:02d}:{self.second:02d}"
+        )
+
+    def sortable_key(self) -> int:
+        """Packed calendar key YYYYMMDDHHmmss for locale/timezone-independent sorting."""
+        return (
+            ((((self.year * 100 + self.month) * 100 + self.day) * 100 + self.hour) * 100 + self.minute)
+            * 100
+            + self.second
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "index": self.index,
+            "name": self.name,
+            "kind": self.kind.value,
+            "rear_channel": self.rear_channel,
+            "is_locked": self.is_locked,
+            "is_photo": self.is_photo,
+            "timestamp": self.formatted_timestamp(),
+            "year": self.year,
+            "month": self.month,
+            "day": self.day,
+            "hour": self.hour,
+            "minute": self.minute,
+            "second": self.second,
+        }
+
+
+def validate_filename(name: str) -> bytes:
+    """Validate a camera filename before placing it on the wire or saving locally.
+
+    Rejects empty names, names > 64 chars, path separators, parent traversal (`..`),
+    whitespace/control characters, and non-ASCII characters. Matches Protocol.kt.
+    """
+    if not name or len(name) > MAX_FILENAME_LEN:
+        raise ValueError(f"invalid filename length: {len(name)}")
+    if ".." in name:
+        raise ValueError("invalid filename: path traversal")
+    for ch in name:
+        code = ord(ch)
+        if not (0x21 <= code <= 0x7E) or ch in ("/", "\\"):
+            raise ValueError(f"invalid character in filename: {ch!r}")
+    return name.encode("ascii")
+
+
+def parse_file_entry(
+    buf: bytes | bytearray, off: int, index: int
+) -> CameraClip | None:
+    """Parse a single 6-byte packed directory record at `off` in `buf`.
+
+    Returns None for empty slots (year <= 1980) or out-of-range FAT date/time fields.
+    Matches Protocol.kt::parseFileEntry byte-for-byte.
+    """
+    if index < 1 or off < 0 or off + FILE_ENTRY_SIZE > len(buf):
+        return None
+    type_and_seq, dos_date, dos_time = struct.unpack_from("<HHH", buf, off)
+
+    year = ((dos_date >> 9) & 0x7F) + 1980
+    month = (dos_date >> 5) & 0x0F
+    day = dos_date & 0x1F
+    hour = (dos_time >> 11) & 0x1F
+    minute = (dos_time >> 5) & 0x3F
+    second = (dos_time & 0x1F) * 2
+
+    if year <= 1980 or not (1 <= month <= 12) or not (1 <= day <= 31):
+        return None
+    if not (0 <= hour <= 23) or not (0 <= minute <= 59) or not (0 <= second <= 59):
+        return None
+
+    seq = type_and_seq & 0x0FFF
+    is_photo_flag = (type_and_seq & 0x4000) != 0
+    if (type_and_seq & 0x1000) != 0:
+        if (type_and_seq & 0x2000) != 0:
+            prefix, kind, rear_channel = "LOB", ClipKind.LOCKED_VIDEO, True
+        else:
+            prefix, kind, rear_channel = "LOK", ClipKind.LOCKED_VIDEO, False
+    elif (type_and_seq & 0x8000) != 0:
+        prefix, kind, rear_channel = "MOV", ClipKind.VIDEO, False
+    elif (type_and_seq & 0x2000) != 0:
+        prefix, kind, rear_channel = "MOB", ClipKind.VIDEO, True
+    elif is_photo_flag:
+        prefix, kind, rear_channel = "PHO", ClipKind.PHOTO, False
+    else:
+        prefix, kind, rear_channel = "OTHER", ClipKind.OTHER, False
+
+    ext = ".jpg" if (is_photo_flag and kind == ClipKind.PHOTO) else ".AVI"
+    file_name = f"{prefix}{seq:05d}{ext}"
+    return CameraClip(
+        index=index,
+        name=file_name,
+        kind=kind,
+        rear_channel=rear_channel,
+        year=year,
+        month=month,
+        day=day,
+        hour=hour,
+        minute=minute,
+        second=second,
+    )
+
+
+def parse_file_list(
+    buf: bytes | bytearray, max_entries: int = MAX_FILE_LIST_ENTRIES
+) -> list[CameraClip]:
+    """Parse a packed directory buffer into clips sorted newest-first, skipping invalid/empty slots."""
+    clamped_max = max(0, min(max_entries, MAX_FILE_LIST_ENTRIES))
+    cap = min(len(buf) // FILE_ENTRY_SIZE, clamped_max)
+    if cap <= 0:
+        return []
+    result: list[CameraClip] = []
+    for i in range(cap):
+        clip = parse_file_entry(buf, i * FILE_ENTRY_SIZE, index=i + 1)
+        if clip is not None:
+            result.append(clip)
+    result.sort(key=lambda c: (c.sortable_key(), c.index), reverse=True)
+    return result
+
+
+def parse_file_size_reply(reply: bytes | bytearray) -> int | None:
+    """Parse 4-byte little-endian signed size reply from OPEN_FILE_READ (op 39)."""
+    if len(reply) < 4:
+        return None
+    (size,) = struct.unpack_from("<i", reply, 0)
+    return size if 1 <= size <= MAX_DOWNLOAD_BYTES else None
+
+
+# ---------------------------------------------------------------------------
 # vsInfo state block parser
 # ---------------------------------------------------------------------------
 
@@ -380,22 +565,39 @@ class CamState:
     picture: bool
     motion_detect: bool
     formatting: bool
-    playlist: bool
+    plist_ready: bool
     tf_ok: bool
-    total_time: int
-    current_time: int
+    clip_total_sec: int
+    clip_pos_sec: int
     gsensor_level: int
     duration_byte: int
-    file_index: int
+    file_count: int
     frame_size: int
     frame_seq: int
     audio_flag: int
     audio_seq: int
+    firmware_version: str | None
     playback_speed: int
     tail_check: int
     is_an_num: int
     event_byte: int
     board_marker: int
+
+    @property
+    def playlist(self) -> bool:
+        return self.plist_ready
+
+    @property
+    def total_time(self) -> int:
+        return self.clip_total_sec
+
+    @property
+    def current_time(self) -> int:
+        return self.clip_pos_sec
+
+    @property
+    def file_index(self) -> int:
+        return self.file_count
 
     @property
     def no_tail_check(self) -> bool:
@@ -407,30 +609,46 @@ class CamState:
 
     @property
     def is_valid(self) -> bool:
-        return (
-            self.raw_flags != 0
-            and self.audio_flag in (0, AUDIO_CHUNK)
-            and 0 < self.frame_size <= MAX_FRAME
-        )
+        if self.raw_flags == 0:
+            return False
+        if not (0 <= self.frame_size <= MAX_FRAME):
+            return False
+        # In playback (0x8000), u32@0x14 carries clip audio and frame_size may be 0
+        # between clips. Keep strict audio_flag/frame_size checks for live mode only.
+        if self.playback:
+            return True
+        return self.audio_flag in (0, AUDIO_CHUNK) and self.frame_size > 0
 
     @classmethod
     def parse(cls, data: bytes | bytearray, *, strict: bool = True) -> "CamState | None":
         """Parse a 512-byte vsInfo block.
 
-        When strict=True (default, matching Protocol.kt), returns None if the
-        block fails the vendor sanity checks (flags != 0, audio_flag in
-        {0, 0x2000}, 1 <= frame_size <= MAX_FRAME).
+        When strict=True (default, matching Protocol.kt):
+        - Live mode (flags & 0x8000 == 0): requires flags != 0, audio_flag in
+          {0, 0x2000}, and 1 <= frame_size <= MAX_FRAME.
+        - Playback mode (flags & 0x8000 != 0): accepts any audio_flag (carries
+          clip audio) and allows frame_size == 0 (between clips), while still
+          requiring 0 <= frame_size <= MAX_FRAME.
         """
         if len(data) < SECTOR:
             return None
 
         flags = struct.unpack_from("<H", data, 0x00)[0]
-        total_time, current_time = struct.unpack_from("<HH", data, 0x02)
+        clip_total_sec, clip_pos_sec = struct.unpack_from("<HH", data, 0x02)
         gsensor_level, duration_byte = struct.unpack_from("<BB", data, 0x06)
-        (file_index,) = struct.unpack_from("<H", data, 0x08)
+        (file_count,) = struct.unpack_from("<H", data, 0x08)
         frame_size, frame_seq, audio_flag, audio_seq = struct.unpack_from(
             "<IIII", data, 0x0C
         )
+        fw_chars: list[str] = []
+        for b in data[0x1C:0x28]:
+            if b == 0:
+                break
+            if 0x20 <= b <= 0x7E:
+                fw_chars.append(chr(b))
+        fw_str = "".join(fw_chars).strip()
+        firmware_version: str | None = fw_str or None
+
         (playback_speed,) = struct.unpack_from("<H", data, 0x26)
         (tail_check,) = struct.unpack_from("<I", data, 0x2C)
         (is_an_num,) = struct.unpack_from("<H", data, 0x30)
@@ -449,17 +667,18 @@ class CamState:
             picture=bool(flags & 0x0100),
             motion_detect=bool(flags & 0x0080),
             formatting=bool(flags & 0x0040),
-            playlist=bool(flags & 0x0020),
+            plist_ready=bool(flags & 0x0020),
             tf_ok=(flags & 0x0010) == 0,
-            total_time=total_time,
-            current_time=current_time,
+            clip_total_sec=clip_total_sec,
+            clip_pos_sec=clip_pos_sec,
             gsensor_level=gsensor_level,
             duration_byte=duration_byte,
-            file_index=file_index,
+            file_count=file_count,
             frame_size=frame_size,
             frame_seq=frame_seq,
             audio_flag=audio_flag,
             audio_seq=audio_seq,
+            firmware_version=firmware_version,
             playback_speed=playback_speed,
             tail_check=tail_check,
             is_an_num=is_an_num,
@@ -805,11 +1024,115 @@ class JlCamera:
     def set_muted(self, on: bool) -> None:
         self.command(Op.SET_MUTE, bytes([1 if on else 0]))
 
+    def set_watermark(self, on: bool) -> None:
+        self.command(Op.SET_WATERMARK, bytes([1 if on else 0]))
+
+    def select_playback_file(self, filename: str) -> None:
+        self.command(Op.PLAY_FILE, validate_filename(filename))
+
+    def set_playing(self, on: bool) -> None:
+        self.command(Op.PLAY, bytes([1 if on else 0]))
+
     def take_picture(self) -> None:
         self.command(Op.TAKE_PICTURE)
 
     def format_sd(self) -> None:
         self.command(Op.FORMAT_SD, b"\x01")
+
+    def delete_clip(self, filename: str) -> None:
+        """Delete a clip or photo on the SD card via DELETE_FILE (op 18)."""
+        self.command(Op.DELETE_FILE, validate_filename(filename))
+
+    def lock_clip(self, filename: str) -> None:
+        """Lock/protect a clip on the SD card via SET_PLAYBACK_LOCK (op 19)."""
+        self.command(Op.SET_PLAYBACK_LOCK, validate_filename(filename))
+
+    def list_clips(self, file_count: int | None = None) -> list[CameraClip]:
+        """Fetch and parse the SD card clip directory via GET_FILE_LIST (op 42).
+
+        If `file_count` is None, reads vsInfo to obtain the reported `file_count`.
+        On board v0 with > 42 entries (> 255 bytes), falls back to reading cmd_read directly.
+        """
+        smap = self._require_probed()
+        if file_count is None:
+            state = self.read_status(strict=False)
+            if state is None:
+                raise ProtocolError("failed to read vsInfo for file_count")
+            file_count = state.file_count
+        if file_count <= 0:
+            return []
+
+        count = min(file_count, MAX_FILE_LIST_ENTRIES)
+        byte_len = count * FILE_ENTRY_SIZE
+        if self.board_v1 or byte_len <= 0xFF:
+            raw = self.command(Op.GET_FILE_LIST, bytes(byte_len), reply_len=byte_len)
+            if not raw:
+                raise ProtocolError("empty file list reply")
+        else:
+            read_len = frame_read_len(byte_len)
+            buf = self._io.read(smap.cmd_read, read_len)
+            if not buf:
+                raise ProtocolError("empty playback file list read")
+            raw = buf[:byte_len]
+        return parse_file_list(raw, max_entries=count)
+
+    def download_clip(
+        self,
+        filename: str,
+        out_path: Path | str,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> int:
+        """Download a clip from the SD card via ops 39 (open), 40 (read), and 41 (close).
+
+        On any read error or stall mid-transfer, aborts the camera file handle with
+        op 36 (CLOSE_UPGRADE_WRITE) before re-raising.
+        """
+        name_bytes = validate_filename(filename)
+        open_reply = self.command(Op.OPEN_FILE_READ, name_bytes, reply_len=4)
+        if not open_reply:
+            raise ProtocolError(f"could not open {filename} on camera")
+        total_size = parse_file_size_reply(open_reply)
+        if total_size is None:
+            raise ProtocolError(f"camera rejected open for {filename}")
+
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        chunk_size = FILE_CHUNK_SIZE if self.board_v1 else 240
+        downloaded = 0
+        if on_progress is not None:
+            on_progress(0, total_size)
+
+        with dest.open("wb") as fh:
+            while downloaded < total_size:
+                want = min(chunk_size, total_size - downloaded)
+                try:
+                    chunk = self.command(Op.READ_FILE_CHUNK, bytes(want), reply_len=want)
+                except Exception:
+                    try:
+                        self.command(Op.CLOSE_UPGRADE_WRITE, b"\x00")
+                    except Exception:
+                        pass
+                    raise
+                if not chunk:
+                    try:
+                        self.command(Op.CLOSE_UPGRADE_WRITE, b"\x00")
+                    except Exception:
+                        pass
+                    raise ProtocolError(
+                        f"file transfer stalled at {downloaded}/{total_size}"
+                    )
+                take = min(want, len(chunk))
+                fh.write(chunk[:take])
+                downloaded += take
+                if on_progress is not None:
+                    on_progress(downloaded, total_size)
+
+        try:
+            self.command(Op.CLOSE_FILE_READ, b"\x00")
+        except Exception:
+            pass
+        return downloaded
 
     def sync_time(self, dt: datetime | None = None) -> None:
         now = dt or datetime.now()
@@ -854,6 +1177,8 @@ class JlCamera:
         if state.frame_seq == self._last_frame_seq:
             return PollResult(state=state, jpeg=None)
         self._last_frame_seq = state.frame_seq
+        if state.frame_size == 0:
+            return PollResult(state=state, jpeg=None)
 
         want = frame_read_len(state.frame_size)
         raw = bytearray()
@@ -1050,19 +1375,28 @@ def _format_status(state: CamState) -> str:
     flags = [
         f"recording={state.recording}",
         f"locked={state.locked}",
+        f"playing={state.playing}",
         f"muted={state.muted}",
         f"sd_present={state.sd_present}",
         f"tf_ok={state.tf_ok}",
         f"playback={state.playback}",
+        f"plist_ready={state.plist_ready}",
         f"formatting={state.formatting}",
         f"watermark={state.watermark}",
         f"motion_detect={state.motion_detect}",
     ]
     lines = [
         f"Flags (0x{state.raw_flags:04X}): " + ", ".join(flags),
+        f"Files: count={state.file_count}"
+        + (
+            f", playback={state.clip_pos_sec}s/{state.clip_total_sec}s"
+            if state.playback
+            else ""
+        ),
         f"Frame: seq={state.frame_seq}, size={state.frame_size} B, "
         f"read_len={frame_read_len(state.frame_size)} B, tail_check=0x{state.tail_check:08X}",
         f"Audio: flag=0x{state.audio_flag:X}, seq={state.audio_seq}",
+        f"Firmware: {state.firmware_version or 'unknown'} | "
         f"Board marker: 0x{state.board_marker:02X} (board_v1={state.board_v1})",
         f"Valid block: {state.is_valid}",
     ]
@@ -1158,6 +1492,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=0.02, help="Poll interval in seconds (default 0.02)"
     )
 
+    sub.add_parser(
+        "list-clips",
+        help="List video clips and photos on the camera SD card (op 42)",
+    )
+
+    p_dl = sub.add_parser(
+        "download",
+        help="Download a clip or photo from the camera SD card (ops 39-41)",
+    )
+    p_dl.add_argument("filename", help="Camera filename (e.g. MOV00001.AVI or PHO00001.jpg)")
+    p_dl.add_argument("--out", required=True, type=Path, help="Local destination file path")
+
+    p_del = sub.add_parser(
+        "delete",
+        help="Delete a clip or photo on the camera SD card (op 18)",
+    )
+    p_del.add_argument("filename", help="Camera filename to delete (e.g. MOV00001.AVI)")
+    p_del.add_argument(
+        "--yes",
+        action="store_true",
+        help="Required confirmation flag to delete a clip",
+    )
+
+    p_lock = sub.add_parser(
+        "lock-clip",
+        help="Lock/protect a clip on the camera SD card (op 19)",
+    )
+    p_lock.add_argument("filename", help="Camera filename to lock (e.g. MOV00001.AVI)")
+
     p_demo = sub.add_parser(
         "demo-parse",
         help="Offline inspection of hex strings or binary files (CBW/CSW/MBR/vsInfo/cmd)",
@@ -1206,6 +1569,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.subcommand == "cmd" and args.action == "format-sd" and not args.yes:
         print(
             "Refusing to format SD card without --yes confirmation.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.subcommand == "delete" and not args.yes:
+        print(
+            "Refusing to delete clip without --yes confirmation.",
             file=sys.stderr,
         )
         return 2
@@ -1292,6 +1662,54 @@ def main(argv: Sequence[str] | None = None) -> int:
                 poll_interval_s=args.interval,
             )
             print(f"Captured {len(paths)} frame(s) into {args.out_dir}")
+            return 0
+
+        if args.subcommand == "list-clips":
+            clips = cam.list_clips()
+            if args.as_json:
+                print(json.dumps([c.to_dict() for c in clips], indent=2))
+            elif not clips:
+                print("No clips found.")
+            else:
+                for c in clips:
+                    ch = " [rear]" if c.rear_channel else ""
+                    print(
+                        f"{c.index:4d}  {c.name:<14s}  {c.kind.value:<12s}  "
+                        f"{c.formatted_timestamp()}{ch}"
+                    )
+            return 0
+
+        if args.subcommand == "download":
+            nbytes = cam.download_clip(args.filename, args.out)
+            if args.as_json:
+                print(
+                    json.dumps(
+                        {
+                            "filename": args.filename,
+                            "out": str(args.out),
+                            "bytes": nbytes,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(f"Downloaded {args.filename} ({nbytes} bytes) to {args.out}")
+            return 0
+
+        if args.subcommand == "delete":
+            cam.delete_clip(args.filename)
+            if args.as_json:
+                print(json.dumps({"action": "delete", "filename": args.filename}, indent=2))
+            else:
+                print(f"Sent DELETE_FILE ({args.filename})")
+            return 0
+
+        if args.subcommand == "lock-clip":
+            cam.lock_clip(args.filename)
+            if args.as_json:
+                print(json.dumps({"action": "lock-clip", "filename": args.filename}, indent=2))
+            else:
+                print(f"Sent SET_PLAYBACK_LOCK ({args.filename})")
             return 0
 
     except (ProtocolError, ValueError) as exc:

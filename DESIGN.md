@@ -47,11 +47,16 @@ Steps:
 
 Install with `adb install` (or from a store), then run `adb shell pm disable-user --user 0 com.fvision.camera` so the stock app doesn't fight the new one for the USB device.
 
-## Future: off-load clips to a home server
+## Opt-in home-server clip off-load (`sync` flavor)
 
-Requested 2026-12-10, not started.
+Implemented in v0.3.0 as a separate Gradle product flavor (`flavorDimensions += "network"`) so the default build stays strictly zero-network:
 
-- When the head unit joins a chosen home Wi-Fi SSID, upload new clips (protected clips first) to the owner's own server: SMB share, WebDAV, or SFTP. No third-party cloud.
-- Notify on the head unit, and optionally on the phone through the owner's own push service, when the upload finishes.
-- Optional: upload over a cellular SIM, with a data cap and protected-clips-only by default.
-- Needs `INTERNET` and `ACCESS_NETWORK_STATE`. Ship it as an opt-in build flavour so the default app keeps zero network permissions.
+- **`offline` flavor (default, `io.github.rivasmario.opendashcam`)**: zero `INTERNET`, `ACCESS_NETWORK_STATE`, or `ACCESS_WIFI_STATE` permissions. Uses a no-op `PlatformSyncController` with zero network imports, and CI/Release workflows fail the build if any network permission ever enters its merged manifest.
+- **`sync` flavor (opt-in, `io.github.rivasmario.opendashcam.sync`, app name `Open Dashcam Sync`)**: declares `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `POST_NOTIFICATIONS` exclusively in `app/src/sync/AndroidManifest.xml`.
+- **Upload path**: pure Java stdlib (`java.net.HttpURLConnection`) WebDAV `PUT` (with optional Basic Auth) to the owner's own server — no third-party cloud and no heavy networking libraries.
+- **Planner rules (`SyncPlanner`, JVM unit-tested)**:
+  - Matches an optional home Wi-Fi SSID (case-insensitive, stripping Android quotes and refusing `<unknown ssid>` when a specific SSID is configured).
+  - Prioritizes protected (`LOK`/`LOB`) clips first, then newest-first, skipping already-uploaded filenames.
+  - Optional cellular SIM upload with a configurable monthly MB cap and protected-clips-only enforced by default.
+  - Rejects non-`http://`/`https://` URLs and unsafe clip filenames.
+- **Notifications**: posts a local Android completion notification (guarded for `POST_NOTIFICATIONS` on API 33+) and optionally `POST`s a plain-text summary to the owner's own webhook (e.g. self-hosted `ntfy` or Gotify).

@@ -26,20 +26,45 @@ def _make_jpeg(size: int = 5000, seed: int = 31) -> bytes:
 def _make_vsinfo(
     *,
     flags: int = 0x4200,  # recording | sd_present
+    clip_total_sec: int = 0,
+    clip_pos_sec: int = 0,
+    file_count: int = 0,
     frame_size: int = 5000,
     frame_seq: int = 1,
     audio_flag: int = 0,
     audio_seq: int = 0,
+    firmware_version: bytes = b"",
     tail_check: int = 0,
     board_v1: bool = False,
 ) -> bytes:
     buf = bytearray(jlcam.SECTOR)
     struct.pack_into("<H", buf, 0x00, flags)
+    struct.pack_into("<HH", buf, 0x02, clip_total_sec, clip_pos_sec)
+    struct.pack_into("<H", buf, 0x08, file_count)
     struct.pack_into("<IIII", buf, 0x0C, frame_size, frame_seq, audio_flag, audio_seq)
+    if firmware_version:
+        fw = firmware_version[:12]
+        buf[0x1C : 0x1C + len(fw)] = fw
     struct.pack_into("<I", buf, 0x2C, tail_check)
     if board_v1:
         buf[0x34] = jlcam.BOARD_V1_MARKER
     return bytes(buf)
+
+
+def _pack_dir_entry(
+    type_bits: int,
+    seq: int,
+    year: int,
+    month: int,
+    day: int,
+    hour: int,
+    minute: int,
+    second: int,
+) -> bytes:
+    type_and_seq = (type_bits & 0xF000) | (seq & 0x0FFF)
+    dos_date = (((year - 1980) & 0x7F) << 9) | ((month & 0x0F) << 5) | (day & 0x1F)
+    dos_time = ((hour & 0x1F) << 11) | ((minute & 0x3F) << 5) | ((second // 2) & 0x1F)
+    return struct.pack("<HHH", type_and_seq, dos_date, dos_time)
 
 
 class FakeSectorIO:
@@ -61,6 +86,14 @@ class FakeSectorIO:
         self.cmd_history: list[tuple[int, bytes]] = []
         self.closed = False
         self._pending_reply = b""
+        self.firmware_version: bytes = b"0416_v4.8P"
+        self.file_table: bytes = b""
+        self.file_count: int = 0
+        self.files: dict[str, bytes] = {}
+        self._open_file_data: bytes | None = None
+        self._open_file_pos: int = 0
+        self.fail_on_chunk_index: int | None = None
+        self._chunk_reads: int = 0
 
     def _current_frame(self) -> bytes:
         idx = (self.frame_seq - 1) % len(self.frames)
@@ -80,8 +113,10 @@ class FakeSectorIO:
             (tail_val,) = struct.unpack_from("<I", frame, tail_off)
             info = _make_vsinfo(
                 flags=0x4600,  # recording | muted | sd_present
+                file_count=self.file_count,
                 frame_size=len(frame),
                 frame_seq=self.frame_seq,
+                firmware_version=self.firmware_version,
                 tail_check=tail_val,
                 board_v1=self.board_v1,
             )
@@ -95,7 +130,8 @@ class FakeSectorIO:
             return padded[:length]
 
         if lba == self.smap.cmd_read:
-            padded = self._pending_reply + b"\x00" * max(0, length - len(self._pending_reply))
+            src = self._pending_reply if self._pending_reply else self.file_table
+            padded = src + b"\x00" * max(0, length - len(src))
             return padded[:length]
 
         return bytes(length)
@@ -111,6 +147,33 @@ class FakeSectorIO:
                 self._pending_reply = struct.pack("<I", self.vendor_id)
             elif op == jlcam.Op.GET_CARD_SIZE:
                 self._pending_reply = struct.pack("<II", self.card_cap, self.card_free)
+            elif op == jlcam.Op.GET_FILE_LIST:
+                self._pending_reply = self.file_table
+            elif op == jlcam.Op.OPEN_FILE_READ:
+                fname = payload.decode("ascii")
+                if fname in self.files:
+                    self._open_file_data = self.files[fname]
+                    self._open_file_pos = 0
+                    self._chunk_reads = 0
+                    self._pending_reply = struct.pack("<i", len(self._open_file_data))
+                else:
+                    self._open_file_data = None
+                    self._pending_reply = struct.pack("<i", 0)
+            elif op == jlcam.Op.READ_FILE_CHUNK:
+                if self.fail_on_chunk_index is not None and self._chunk_reads == self.fail_on_chunk_index:
+                    raise jlcam.ProtocolError("simulated USB read error")
+                self._chunk_reads += 1
+                if self._open_file_data is None:
+                    self._pending_reply = b""
+                else:
+                    want = len(payload)
+                    chunk = self._open_file_data[self._open_file_pos : self._open_file_pos + want]
+                    self._open_file_pos += len(chunk)
+                    self._pending_reply = chunk
+            elif op in (jlcam.Op.CLOSE_FILE_READ, jlcam.Op.CLOSE_UPGRADE_WRITE):
+                self._open_file_data = None
+                self._open_file_pos = 0
+                self._pending_reply = b"\x00"
             else:
                 self._pending_reply = b""
         return len(data)
@@ -308,6 +371,118 @@ def test_frame_tail_integrity_check() -> None:
     assert pb_state.frame_looks_complete(bytes(corrupted)) is True
 
 
+def test_cam_state_playback_status_fields_and_relaxed_checks() -> None:
+    # Playback (0x8000) | playing (0x1000) | sd_present (0x0200) | plist_ready (0x0020)
+    raw = _make_vsinfo(
+        flags=0x9220,
+        clip_total_sec=180,
+        clip_pos_sec=42,
+        file_count=17,
+        frame_size=0,  # allowed between clips in playback
+        frame_seq=99,
+        audio_flag=0x12345678,  # carries clip audio in playback; arbitrary u32 accepted
+        audio_seq=11,
+        firmware_version=b"0416_v4.8P\x00\xff",
+        board_v1=True,
+    )
+    state = jlcam.CamState.parse(raw, strict=True)
+    assert state is not None
+    assert state.playback is True
+    assert state.playing is True
+    assert state.plist_ready is True
+    assert state.clip_total_sec == 180
+    assert state.clip_pos_sec == 42
+    assert state.file_count == 17
+    assert state.frame_size == 0
+    assert state.audio_flag == 0x12345678
+    assert state.firmware_version == "0416_v4.8P"
+    assert state.is_valid is True
+
+    # Even in playback, oversized frame_size is still rejected
+    oversized = _make_vsinfo(flags=0x8220, frame_size=jlcam.MAX_FRAME + 1, audio_flag=0xCAFE)
+    assert jlcam.CamState.parse(oversized, strict=True) is None
+
+    # Empty / whitespace-only firmware version decodes as None
+    no_fw = _make_vsinfo(flags=0x4200, frame_size=1024, firmware_version=b"   \x00")
+    st_no_fw = jlcam.CamState.parse(no_fw, strict=True)
+    assert st_no_fw is not None and st_no_fw.firmware_version is None
+
+
+# ---------------------------------------------------------------------------
+# 6-byte directory record parsing & filename validation tests
+# ---------------------------------------------------------------------------
+
+
+def test_parse_file_entry_all_types_and_fat_timestamp() -> None:
+    cases = [
+        (0x8000, 1, "MOV00001.AVI", jlcam.ClipKind.VIDEO, False),
+        (0x1000, 42, "LOK00042.AVI", jlcam.ClipKind.LOCKED_VIDEO, False),
+        (0x3000, 7, "LOB00007.AVI", jlcam.ClipKind.LOCKED_VIDEO, True),
+        (0x2000, 123, "MOB00123.AVI", jlcam.ClipKind.VIDEO, True),
+        (0x4000, 9, "PHO00009.jpg", jlcam.ClipKind.PHOTO, False),
+        (0x0000, 5, "OTHER00005.AVI", jlcam.ClipKind.OTHER, False),
+    ]
+    for idx, (bits, seq, expected_name, expected_kind, expected_rear) in enumerate(cases, start=1):
+        rec = _pack_dir_entry(bits, seq, 2026, 12, 11, 14, 35, 22)
+        clip = jlcam.parse_file_entry(rec, 0, index=idx)
+        assert clip is not None
+        assert clip.index == idx
+        assert clip.name == expected_name
+        assert clip.kind == expected_kind
+        assert clip.rear_channel is expected_rear
+        assert clip.is_locked is (expected_kind == jlcam.ClipKind.LOCKED_VIDEO)
+        assert clip.is_photo is (expected_kind == jlcam.ClipKind.PHOTO)
+        assert clip.formatted_timestamp() == "2026-12-11 14:35:22"
+
+
+def test_parse_file_entry_rejects_empty_and_invalid_slots() -> None:
+    # Empty zeroed slot (year == 1980, month == 0, day == 0)
+    assert jlcam.parse_file_entry(b"\x00" * 6, 0, 1) is None
+    # Year == 1980 explicitly
+    assert jlcam.parse_file_entry(_pack_dir_entry(0x8000, 1, 1980, 5, 5, 10, 0, 0), 0, 1) is None
+    # Out-of-range month / day / hour / minute / second
+    assert jlcam.parse_file_entry(_pack_dir_entry(0x8000, 1, 2026, 13, 5, 10, 0, 0), 0, 1) is None
+    assert jlcam.parse_file_entry(_pack_dir_entry(0x8000, 1, 2026, 1, 0, 10, 0, 0), 0, 1) is None
+    bad_hour = struct.pack("<HHH", 0x8001, ((2026 - 1980) << 9) | (1 << 5) | 1, 24 << 11)
+    assert jlcam.parse_file_entry(bad_hour, 0, 1) is None
+    bad_min = struct.pack("<HHH", 0x8001, ((2026 - 1980) << 9) | (1 << 5) | 1, 60 << 5)
+    assert jlcam.parse_file_entry(bad_min, 0, 1) is None
+    bad_sec = struct.pack("<HHH", 0x8001, ((2026 - 1980) << 9) | (1 << 5) | 1, 30)  # 30*2 == 60
+    assert jlcam.parse_file_entry(bad_sec, 0, 1) is None
+    # Invalid index / bounds
+    valid = _pack_dir_entry(0x8000, 1, 2026, 12, 11, 8, 0, 0)
+    assert jlcam.parse_file_entry(valid, 0, 0) is None
+    assert jlcam.parse_file_entry(valid, 2, 1) is None
+
+
+def test_parse_file_list_sorts_newest_first_and_skips_empty() -> None:
+    older = _pack_dir_entry(0x8000, 1, 2026, 12, 10, 9, 0, 0)
+    empty = b"\x00" * 6
+    newer = _pack_dir_entry(0x1000, 2, 2026, 12, 11, 18, 30, 0)
+    tie_later_index = _pack_dir_entry(0x4000, 3, 2026, 12, 11, 18, 30, 0)
+    clips = jlcam.parse_file_list(older + empty + newer + tie_later_index)
+    assert [c.name for c in clips] == ["PHO00003.jpg", "LOK00002.AVI", "MOV00001.AVI"]
+    assert [c.index for c in clips] == [4, 3, 1]
+
+
+def test_validate_filename() -> None:
+    assert jlcam.validate_filename("MOV00001.AVI") == b"MOV00001.AVI"
+    assert jlcam.validate_filename("PHO00099.jpg") == b"PHO00099.jpg"
+    for bad in [
+        "",
+        "A" * 65,
+        "../secret.avi",
+        "MOV..001.AVI",
+        "dir/MOV00001.AVI",
+        "dir\\MOV00001.AVI",
+        "MOV 00001.AVI",
+        "MOV\x00.AVI",
+        "MOVé001.AVI",
+    ]:
+        with pytest.raises(ValueError):
+            jlcam.validate_filename(bad)
+
+
 # ---------------------------------------------------------------------------
 # End-to-end JlCamera session tests against FakeSectorIO
 # ---------------------------------------------------------------------------
@@ -436,3 +611,119 @@ def test_cli_live_commands_with_mocked_camera(
     out_jpg = tmp_path / "shot.jpg"
     assert jlcam.main(["grab", "--out", str(out_jpg)]) == 0
     assert out_jpg.is_file() and out_jpg.read_bytes()[:2] == b"\xFF\xD8"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end clip listing, download, delete, and lock tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("board_v1", [True, False])
+def test_camera_list_download_delete_lock_clips(tmp_path: Path, board_v1: bool) -> None:
+    fake = FakeSectorIO(map_a=True, board_v1=board_v1)
+    entries = (
+        _pack_dir_entry(0x8000, 1, 2026, 12, 10, 10, 0, 0)
+        + _pack_dir_entry(0x1000, 2, 2026, 12, 11, 15, 30, 4)
+        + b"\x00" * 6
+        + _pack_dir_entry(0x4000, 3, 2026, 12, 11, 16, 0, 10)
+    )
+    fake.file_table = entries
+    fake.file_count = 4
+    # Multi-chunk payload (> 8192 bytes for board v1, > 240 bytes for board v0)
+    clip_bytes = bytes((i * 37) & 0xFF for i in range(18_000))
+    fake.files["MOV00001.AVI"] = clip_bytes
+
+    cam = jlcam.JlCamera(fake)
+    cam.probe(query_ids=False)
+
+    # list_clips()
+    clips = cam.list_clips()
+    assert [c.name for c in clips] == ["PHO00003.jpg", "LOK00002.AVI", "MOV00001.AVI"]
+
+    # download_clip() across multiple chunks -> ops 39, 40..., 41
+    progress_calls: list[tuple[int, int]] = []
+    dest = tmp_path / "out" / "MOV00001.AVI"
+    nbytes = cam.download_clip(
+        "MOV00001.AVI", dest, on_progress=lambda done, tot: progress_calls.append((done, tot))
+    )
+    assert nbytes == len(clip_bytes)
+    assert dest.read_bytes() == clip_bytes
+    assert progress_calls[0] == (0, len(clip_bytes))
+    assert progress_calls[-1] == (len(clip_bytes), len(clip_bytes))
+    ops = [op for op, _ in fake.cmd_history]
+    assert jlcam.Op.OPEN_FILE_READ in ops
+    assert jlcam.Op.READ_FILE_CHUNK in ops
+    assert ops[-1] == jlcam.Op.CLOSE_FILE_READ
+
+    # lock_clip() -> op 19
+    cam.lock_clip("MOV00001.AVI")
+    assert fake.cmd_history[-1] == (jlcam.Op.SET_PLAYBACK_LOCK, b"MOV00001.AVI")
+
+    # delete_clip() -> op 18
+    cam.delete_clip("MOV00001.AVI")
+    assert fake.cmd_history[-1] == (jlcam.Op.DELETE_FILE, b"MOV00001.AVI")
+
+
+def test_camera_list_clips_board_v0_large_table_fallback() -> None:
+    fake = FakeSectorIO(map_a=False, board_v1=False)
+    # 45 entries = 270 bytes > 255 -> board v0 reads cmd_read directly without op 42
+    table = b"".join(
+        _pack_dir_entry(0x8000, i, 2026, 12, 11, 10, i % 60, 0) for i in range(1, 46)
+    )
+    fake.file_table = table
+    fake.file_count = 45
+
+    cam = jlcam.JlCamera(fake)
+    cam.probe(query_ids=False)
+    clips = cam.list_clips()
+    assert len(clips) == 45
+    assert jlcam.Op.GET_FILE_LIST not in [op for op, _ in fake.cmd_history]
+
+
+def test_camera_download_clip_aborts_with_op_36_on_error(tmp_path: Path) -> None:
+    fake = FakeSectorIO(map_a=True, board_v1=True)
+    fake.files["MOV00001.AVI"] = b"X" * 20_000
+    fake.fail_on_chunk_index = 1  # fail on second chunk
+
+    cam = jlcam.JlCamera(fake)
+    cam.probe(query_ids=False)
+
+    with pytest.raises(jlcam.ProtocolError, match="simulated USB read error"):
+        cam.download_clip("MOV00001.AVI", tmp_path / "broken.avi")
+
+    ops = [op for op, _ in fake.cmd_history]
+    assert jlcam.Op.OPEN_FILE_READ in ops
+    assert ops[-1] == jlcam.Op.CLOSE_UPGRADE_WRITE
+
+
+def test_cli_clip_subcommands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # delete requires --yes before opening camera
+    rc = jlcam.main(["delete", "MOV00001.AVI"])
+    assert rc == 2
+    assert "--yes" in capsys.readouterr().err
+
+    fake = FakeSectorIO(map_a=True, board_v1=True)
+    fake.file_table = _pack_dir_entry(0x8000, 1, 2026, 12, 11, 12, 0, 0)
+    fake.file_count = 1
+    fake.files["MOV00001.AVI"] = b"RIFF1234AVI data"
+    monkeypatch.setattr(jlcam, "_open_camera", lambda vid, pids: jlcam.JlCamera(fake))
+
+    assert jlcam.main(["--json", "list-clips"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert len(listed) == 1 and listed[0]["name"] == "MOV00001.AVI"
+
+    out_clip = tmp_path / "MOV00001.AVI"
+    assert jlcam.main(["--json", "download", "MOV00001.AVI", "--out", str(out_clip)]) == 0
+    dl = json.loads(capsys.readouterr().out)
+    assert dl["bytes"] == len(fake.files["MOV00001.AVI"])
+    assert out_clip.read_bytes() == fake.files["MOV00001.AVI"]
+
+    assert jlcam.main(["lock-clip", "MOV00001.AVI"]) == 0
+    assert "SET_PLAYBACK_LOCK" in capsys.readouterr().out
+    assert fake.cmd_history[-1] == (jlcam.Op.SET_PLAYBACK_LOCK, b"MOV00001.AVI")
+
+    assert jlcam.main(["delete", "MOV00001.AVI", "--yes"]) == 0
+    assert "DELETE_FILE" in capsys.readouterr().out
+    assert fake.cmd_history[-1] == (jlcam.Op.DELETE_FILE, b"MOV00001.AVI")

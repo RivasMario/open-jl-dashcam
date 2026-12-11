@@ -20,6 +20,8 @@ import io.github.rivasmario.opendashcam.cam.DemoCameraSource
 import io.github.rivasmario.opendashcam.cam.DownloadSink
 import io.github.rivasmario.opendashcam.cam.Protocol
 import io.github.rivasmario.opendashcam.cam.UsbCameraSource
+import io.github.rivasmario.opendashcam.sync.ClipSyncController
+import io.github.rivasmario.opendashcam.sync.PlatformSyncController
 import io.github.rivasmario.opendashcam.ui.AppScreen
 import io.github.rivasmario.opendashcam.usb.UsbBotIo
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +37,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var source: CameraSource
     private lateinit var speed: SpeedFeed
     private lateinit var speedLog: SpeedLog
+    private lateinit var syncController: ClipSyncController
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) speed.start() else { settings.stampSpeed = false; toast("Speed stamp needs location access") }
     }
@@ -49,11 +52,13 @@ class MainActivity : ComponentActivity() {
         source = makeSource()
         speedLog = SpeedLog(this)
         speed = SpeedFeed(this, { settings.speedMph }) { v, kmh -> source.setSpeedKmh(kmh); speedLog.add(v, settings.speedMph) }
+        syncController = PlatformSyncController(this)
 
         setContent {
             AppScreen(
                 source = source,
                 settings = settings,
+                syncController = syncController,
                 onRequestPermission = ::requestUsbPermission,
                 onSnapshot = ::saveSnapshot,
                 onDownloadClip = { clip -> source.downloadClip(clip, ::openClipSink) },

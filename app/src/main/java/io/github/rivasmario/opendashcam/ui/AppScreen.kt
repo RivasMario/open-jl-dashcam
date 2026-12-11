@@ -28,10 +28,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.CheckCircle
@@ -61,6 +63,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -73,6 +77,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -88,6 +93,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,6 +105,10 @@ import io.github.rivasmario.opendashcam.cam.CamState
 import io.github.rivasmario.opendashcam.cam.CameraClip
 import io.github.rivasmario.opendashcam.cam.CameraSource
 import io.github.rivasmario.opendashcam.cam.ClipKind
+import io.github.rivasmario.opendashcam.sync.ClipSyncController
+import io.github.rivasmario.opendashcam.sync.SyncSettings
+import io.github.rivasmario.opendashcam.sync.SyncState
+import kotlinx.coroutines.CoroutineScope
 
 // High-contrast car-cockpit palette: dark matte panel, warm amber accent, clear red/green tell-tales.
 private val Bg = Color(0xFF0F1318)
@@ -121,6 +133,7 @@ private const val FILTER_PHOTOS = "photos"
 fun AppScreen(
     source: CameraSource,
     settings: Settings,
+    syncController: ClipSyncController,
     onRequestPermission: () -> Unit,
     onSnapshot: () -> Unit,
     onDownloadClip: (CameraClip) -> Unit,
@@ -129,6 +142,14 @@ fun AppScreen(
     onDemoChanged: (Boolean) -> Unit,
 ) {
     var route by rememberSaveable { mutableStateOf(ROUTE_LIVE) }
+    val appScope = rememberCoroutineScope()
+    val status by source.status.collectAsState()
+
+    LaunchedEffect(source, status is CameraSource.Status.Live) {
+        if (syncController.isSupported && status is CameraSource.Status.Live && syncController.loadConfig().enabled) {
+            syncController.triggerSync(source, appScope, manual = false)
+        }
+    }
 
     BackHandler(enabled = route != ROUTE_LIVE) {
         route = ROUTE_LIVE
@@ -150,6 +171,8 @@ fun AppScreen(
                 ROUTE_SETTINGS -> SettingsScreen(
                     settings = settings,
                     source = source,
+                    syncController = syncController,
+                    syncScope = appScope,
                     onBack = { route = ROUTE_LIVE },
                     onStampSpeedChanged = onStampSpeedChanged,
                     onCameraStampChanged = onCameraStampChanged,
@@ -163,6 +186,7 @@ fun AppScreen(
                 )
                 else -> LiveScreen(
                     source = source,
+                    isSyncFlavor = syncController.isSupported,
                     onRequestPermission = onRequestPermission,
                     onSnapshot = onSnapshot,
                     onOpenClips = { route = ROUTE_CLIPS },
@@ -176,6 +200,7 @@ fun AppScreen(
 @Composable
 private fun LiveScreen(
     source: CameraSource,
+    isSyncFlavor: Boolean,
     onRequestPermission: () -> Unit,
     onSnapshot: () -> Unit,
     onOpenClips: () -> Unit,
@@ -204,7 +229,7 @@ private fun LiveScreen(
                 Viewport(Modifier.fillMaxWidth().aspectRatio(16f / 9f), status, frame, onRequestPermission)
                 Controls(Modifier.fillMaxWidth().height(120.dp), vertical = false, live, state, source, onSnapshot)
                 Spacer(Modifier.weight(1f))
-                PrivacyFooter()
+                PrivacyFooter(isSyncFlavor = isSyncFlavor)
             }
         }
     }
@@ -516,10 +541,15 @@ private fun BigButton(
 }
 
 @Composable
-private fun PrivacyFooter() {
+private fun PrivacyFooter(isSyncFlavor: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Filled.WifiOff, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
-        Text("Offline by design — no internet permission. Nothing leaves this device.", color = Muted, fontSize = 13.sp)
+        if (isSyncFlavor) {
+            Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = Amber, modifier = Modifier.size(18.dp))
+            Text("Home-sync build — uploads only to your own WebDAV server & optional webhook.", color = Muted, fontSize = 13.sp)
+        } else {
+            Icon(Icons.Filled.WifiOff, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
+            Text("Offline by design — no internet permission. Nothing leaves this device.", color = Muted, fontSize = 13.sp)
+        }
     }
 }
 
@@ -1027,6 +1057,8 @@ private fun ClipActionButton(
 private fun SettingsScreen(
     settings: Settings,
     source: CameraSource,
+    syncController: ClipSyncController,
+    syncScope: CoroutineScope,
     onBack: () -> Unit,
     onStampSpeedChanged: (Boolean) -> Unit,
     onCameraStampChanged: (Boolean) -> Unit,
@@ -1050,7 +1082,7 @@ private fun SettingsScreen(
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
-            ?: "0.1.0"
+            ?: "0.3.0"
     }
 
     Column(
@@ -1168,26 +1200,54 @@ private fun SettingsScreen(
             }
         }
 
+        if (syncController.isSupported) {
+            HomeSyncCard(
+                syncController = syncController,
+                source = source,
+                syncScope = syncScope,
+            )
+        }
+
         Card("App info & privacy") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Filled.WifiOff, contentDescription = null, tint = if (hasInternet) Red else Green, modifier = Modifier.size(22.dp))
-                Text(
-                    if (hasInternet) "Warning: build requests internet access."
-                    else "Offline by design — no internet permission",
-                    color = if (hasInternet) Red else Green,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
+            if (syncController.isSupported) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = Amber, modifier = Modifier.size(22.dp))
+                    Text(
+                        "Home-sync build — opt-in server off-load",
+                        color = Amber,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                StatusLine(
+                    Green,
+                    "Home-sync build — network access is used only to upload clips to your own WebDAV server and optional push webhook.",
+                )
+                StatusLine(
+                    Green,
+                    "Permissions: USB host for the dashcam, optional GPS speed-only, plus network & notifications for your home server. Zero analytics or third-party cloud.",
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.WifiOff, contentDescription = null, tint = if (hasInternet) Red else Green, modifier = Modifier.size(22.dp))
+                    Text(
+                        if (hasInternet) "Warning: build requests internet access."
+                        else "Offline by design — no internet permission",
+                        color = if (hasInternet) Red else Green,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                StatusLine(
+                    if (hasInternet) Red else Green,
+                    if (hasInternet) "This build declares android.permission.INTERNET."
+                    else "Android blocks every network socket from this app at the OS level. Zero analytics, zero telemetry, zero cloud servers.",
+                )
+                StatusLine(
+                    Green,
+                    "Permissions: USB host for the dashcam, plus optional GPS speed-only (off by default, coordinates never sent or stored).",
                 )
             }
-            StatusLine(
-                if (hasInternet) Red else Green,
-                if (hasInternet) "This build declares android.permission.INTERNET."
-                else "Android blocks every network socket from this app at the OS level. Zero analytics, zero telemetry, zero cloud servers.",
-            )
-            StatusLine(
-                Green,
-                "Permissions: USB host for the dashcam, plus optional GPS speed-only (off by default, coordinates never sent or stored).",
-            )
             StatusLine(
                 Green,
                 "Saved files stay local: snapshots and photos in Pictures/OpenDashcam, downloaded video clips in Download/OpenDashcam.",
@@ -1278,6 +1338,206 @@ private fun SettingsScreen(
             },
         )
     }
+}
+
+@Composable
+private fun HomeSyncCard(
+    syncController: ClipSyncController,
+    source: CameraSource,
+    syncScope: CoroutineScope,
+) {
+    val initial = remember { syncController.loadConfig() }
+    var enabled by remember { mutableStateOf(initial.enabled) }
+    var webDavUrl by remember { mutableStateOf(initial.webDavUrl) }
+    var username by remember { mutableStateOf(initial.username) }
+    var password by remember { mutableStateOf(initial.password) }
+    var homeSsid by remember { mutableStateOf(initial.homeSsid) }
+    var protectedOnly by remember { mutableStateOf(initial.protectedOnly) }
+    var allowCellular by remember { mutableStateOf(initial.allowCellular) }
+    var cellularCapText by remember { mutableStateOf(initial.cellularCapMb.toString()) }
+    var notifyUrl by remember { mutableStateOf(initial.notifyUrl) }
+
+    val syncStatus by syncController.status.collectAsState()
+    val isRunning = syncStatus.state == SyncState.RUNNING
+
+    fun saveNow(
+        nextEnabled: Boolean = enabled,
+        nextUrl: String = webDavUrl,
+        nextUser: String = username,
+        nextPass: String = password,
+        nextSsid: String = homeSsid,
+        nextProtected: Boolean = protectedOnly,
+        nextCellular: Boolean = allowCellular,
+        nextCapText: String = cellularCapText,
+        nextNotify: String = notifyUrl,
+    ) {
+        val capMb = nextCapText.toIntOrNull()?.coerceIn(1, 100_000) ?: 100
+        syncController.saveConfig(
+            SyncSettings(
+                enabled = nextEnabled,
+                webDavUrl = nextUrl,
+                username = nextUser,
+                password = nextPass,
+                homeSsid = nextSsid,
+                protectedOnly = nextProtected,
+                allowCellular = nextCellular,
+                cellularCapMb = capMb,
+                protectedOnlyOnCellular = true,
+                notifyUrl = nextNotify,
+            )
+        )
+    }
+
+    Card("Home Server Off-Load (Sync)") {
+        Toggle(
+            "Enable automatic sync",
+            "Uploads new clips when the camera is connected on your home Wi-Fi (or cellular if enabled).",
+            enabled,
+        ) {
+            enabled = it
+            saveNow(nextEnabled = it)
+        }
+        SyncField(
+            label = "WebDAV folder URL",
+            placeholder = "https://nas.home/dashcam",
+            value = webDavUrl,
+            onValueChange = { webDavUrl = it; saveNow(nextUrl = it) },
+        )
+        SyncField(
+            label = "Username (optional)",
+            placeholder = "dashcam",
+            value = username,
+            onValueChange = { username = it; saveNow(nextUser = it) },
+        )
+        SyncField(
+            label = "Password (optional)",
+            placeholder = "••••••••",
+            value = password,
+            isPassword = true,
+            onValueChange = { password = it; saveNow(nextPass = it) },
+        )
+        SyncField(
+            label = "Home Wi-Fi SSID (blank = any Wi-Fi)",
+            placeholder = "MyHomeWiFi",
+            value = homeSsid,
+            onValueChange = { homeSsid = it; saveNow(nextSsid = it) },
+        )
+        Toggle(
+            "Protected clips only",
+            "Uploads locked (LOK/LOB) clips first and skips regular loop videos.",
+            protectedOnly,
+        ) {
+            protectedOnly = it
+            saveNow(nextProtected = it)
+        }
+        Toggle(
+            "Allow cellular upload",
+            "Uses cellular SIM for protected clips only, up to the monthly cap below.",
+            allowCellular,
+        ) {
+            allowCellular = it
+            saveNow(nextCellular = it)
+        }
+        if (allowCellular) {
+            SyncField(
+                label = "Monthly cellular cap (MB)",
+                placeholder = "100",
+                value = cellularCapText,
+                keyboardType = KeyboardType.Number,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(6)
+                    cellularCapText = digits
+                    saveNow(nextCapText = digits)
+                },
+            )
+        }
+        SyncField(
+            label = "Push webhook URL (optional, e.g. ntfy)",
+            placeholder = "https://ntfy.home/dashcam",
+            value = notifyUrl,
+            onValueChange = { notifyUrl = it; saveNow(nextNotify = it) },
+        )
+
+        if (isRunning) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(color = Amber, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
+                Text(
+                    syncStatus.lastSummary.ifBlank {
+                        "Uploading ${syncStatus.currentClip ?: "clips"} (${syncStatus.uploadedCount}/${syncStatus.totalCount})…"
+                    },
+                    color = Amber,
+                    fontSize = 14.sp,
+                )
+            }
+        } else if (syncStatus.lastSummary.isNotBlank()) {
+            val dotColor = when (syncStatus.state) {
+                SyncState.DONE -> Green
+                SyncState.ERROR -> Red
+                else -> Muted
+            }
+            StatusLine(dotColor, syncStatus.lastSummary)
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BigButton(
+                label = if (isRunning) "Syncing…" else "Sync Now",
+                color = Amber,
+                enabled = !isRunning,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    saveNow()
+                    syncController.triggerSync(source, syncScope, manual = true)
+                },
+            )
+            BigButton(
+                label = "Reset history",
+                color = PanelHi,
+                textColor = Ink,
+                enabled = !isRunning,
+                modifier = Modifier.weight(1f),
+                onClick = { syncController.clearUploadedHistory() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncField(
+    label: String,
+    placeholder: String,
+    value: String,
+    isPassword: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    onValueChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (isPassword) KeyboardType.Password else keyboardType,
+        ),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Ink,
+            unfocusedTextColor = Ink,
+            focusedBorderColor = Amber,
+            unfocusedBorderColor = Line,
+            focusedLabelColor = Amber,
+            unfocusedLabelColor = Muted,
+            focusedPlaceholderColor = Muted,
+            unfocusedPlaceholderColor = Muted,
+            cursorColor = Amber,
+            focusedContainerColor = Bg,
+            unfocusedContainerColor = Bg,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @Composable

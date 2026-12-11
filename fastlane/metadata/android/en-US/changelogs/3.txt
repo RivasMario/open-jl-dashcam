@@ -1,0 +1,6 @@
+v0.3.0:
+- Split builds into default offline (zero network permissions, CI-guarded) and opt-in sync (Open Dashcam Sync) flavors
+- Added home-server clip off-load via pure-stdlib WebDAV PUT (optional Basic Auth)
+- Protected (LOK/LOB) clips upload first with deduplication, home Wi-Fi SSID matching, and optional capped cellular upload
+- Added local completion notifications and optional push webhook (ntfy/Gotify)
+- Release workflow publishes offline APK + AAB and sync APK
