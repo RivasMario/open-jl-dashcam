@@ -51,9 +51,13 @@ class JlCamera(private val io: SectorIo) {
     fun setRecording(on: Boolean) = command(Protocol.Op.SET_REC, byteArrayOf(if (on) 1 else 0))
     fun setLocked(on: Boolean) = command(Protocol.Op.SET_LOCK, byteArrayOf(if (on) 1 else 0))
     fun setMuted(on: Boolean) = command(Protocol.Op.SET_MUTE, byteArrayOf(if (on) 1 else 0))
+    fun setWatermark(on: Boolean) = command(Protocol.Op.SET_WATERMARK, byteArrayOf(if (on) 1 else 0))
     fun takePicture() = command(Protocol.Op.TAKE_PICTURE)
     fun setLiveMode() = command(Protocol.Op.SET_MODE, byteArrayOf(0))
     fun setPlaybackMode(on: Boolean) = command(Protocol.Op.SET_MODE, byteArrayOf(if (on) 1 else 0))
+    fun selectPlaybackFile(name: String) = command(Protocol.Op.PLAY_FILE, Protocol.filenamePayload(name))
+    /** Play (true) or pause (false) the selected file in playback mode. */
+    fun setPlaying(on: Boolean) = command(Protocol.Op.PLAY, byteArrayOf(if (on) 1 else 0))
 
     fun formatSd() = command(Protocol.Op.FORMAT_SD, Protocol.formatSdPayload())
 
@@ -148,8 +152,8 @@ class JlCamera(private val io: SectorIo) {
     /** One poll: returns the latest state, and a new JPEG frame if the counter advanced. */
     fun poll(): Poll? {
         if (io.read(map.vsInfo, info, 0, Protocol.SECTOR) != Protocol.SECTOR) return null
-        val state = CamState.parse(info) ?: return null
-        if (state.frameSeq == lastFrameSeq) return Poll(state, null)
+        val state = CamState.parse(info) ?: run { diag("info rejected"); return null }
+        if (state.frameSeq == lastFrameSeq) { diag("same seq ${state.frameSeq}"); return Poll(state, null) }
         lastFrameSeq = state.frameSeq
 
         val want = Protocol.frameReadLen(state.frameSize)
@@ -159,9 +163,19 @@ class JlCamera(private val io: SectorIo) {
             if (n <= 0) break
             got += n
         }
-        if (got < state.frameSize) return Poll(state, null)
+        if (got < state.frameSize) { diag("short frame $got/${state.frameSize}"); return Poll(state, null) }
         val frame = frameBuf.copyOf(state.frameSize)
-        return Poll(state, if (state.frameLooksComplete(frame) && isJpeg(frame)) frame else null)
+        val ok = state.frameLooksComplete(frame) && isJpeg(frame)
+        if (!ok) diag("frame rejected complete=${state.frameLooksComplete(frame)} jpeg=${isJpeg(frame)} head=${frame.take(8).joinToString("") { "%02x".format(it) }}")
+        return Poll(state, if (ok) frame else null)
+    }
+
+    private var lastDiag = 0L
+    private fun diag(msg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDiag < 1000) return
+        lastDiag = now
+        android.util.Log.d("JlCamera", "$msg info=${info.take(64).joinToString("") { "%02x".format(it) }}")
     }
 
     fun close() = io.close()

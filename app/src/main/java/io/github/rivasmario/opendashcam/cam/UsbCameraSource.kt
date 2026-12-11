@@ -23,6 +23,7 @@ import java.time.LocalDateTime
 class UsbCameraSource(
     private val usb: UsbManager,
     private val syncClockOnConnect: () -> Boolean,
+    private val watermarkOnConnect: () -> Boolean = { true },
 ) : CameraSource {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -48,6 +49,11 @@ class UsbCameraSource(
     override val fps = _fps.asStateFlow()
     override val clips = _clips.asStateFlow()
     override val clipsLoading = _clipsLoading.asStateFlow()
+    private val _playingClip = MutableStateFlow<String?>(null)
+    override val playingClip = _playingClip.asStateFlow()
+    private val _playbackPaused = MutableStateFlow(false)
+    override val playbackPaused = _playbackPaused.asStateFlow()
+    private var resumeRecordingAfterPlayback = false
     override val clipsError = _clipsError.asStateFlow()
     override val download = _download.asStateFlow()
     override fun latestJpeg() = lastJpeg
@@ -79,6 +85,7 @@ class UsbCameraSource(
             try {
                 runCatching { cam.setLiveMode() }
                 if (syncClockOnConnect()) runCatching { doSyncClock(cam) }
+                runCatching { cam.setWatermark(watermarkOnConnect()) }
                 val uid = runCatching { cam.readUid() }.getOrNull()
                 _card.value = runCatching { cam.cardSize() }.getOrNull()
                 _status.value = CameraSource.Status.Live(uid, demo = false)
@@ -124,6 +131,7 @@ class UsbCameraSource(
     override fun setRecording(on: Boolean) = send { it.setRecording(on) }
     override fun setLocked(on: Boolean) = send { it.setLocked(on) }
     override fun setMuted(on: Boolean) = send { it.setMuted(on) }
+    override fun setWatermark(on: Boolean) = send { it.setWatermark(on) }
     override fun takePicture() = send { it.takePicture() }
     override fun syncClock() = send { doSyncClock(it) }
     override fun setSpeedKmh(kmh: Int) = send { it.setSpeedKmh(kmh) }
@@ -183,6 +191,38 @@ class UsbCameraSource(
         } finally {
             if (wasRecording) runCatching { cam.setRecording(true) }
         }
+    }
+
+    override fun playClip(clip: CameraClip) = send { cam ->
+        if (_playingClip.value == null) resumeRecordingAfterPlayback = pauseRecording(cam)
+        try {
+            android.util.Log.d("JlCamera", "mode=" + (cam.setPlaybackMode(true) != null))
+            waitForMode(cam, playback = true)
+            android.util.Log.d("JlCamera", "playback flag=" + (cam.pollStateOnly()?.playback))
+            android.util.Log.d("JlCamera", "select=" + (cam.selectPlaybackFile(clip.name) != null))
+            android.util.Log.d("JlCamera", "play=" + (cam.setPlaying(true) != null))
+            _playingClip.value = clip.name
+            _playbackPaused.value = false
+        } catch (e: Exception) {
+            _clipsError.value = e.message ?: "Could not play ${clip.name}"
+            runCatching { cam.setLiveMode() }
+            if (resumeRecordingAfterPlayback) runCatching { cam.setRecording(true) }
+        }
+    }
+
+    override fun setPlaybackPaused(paused: Boolean) = send { cam ->
+        if (_playingClip.value == null) return@send
+        cam.setPlaying(!paused)
+        _playbackPaused.value = paused
+    }
+
+    override fun stopPlayback() = send { cam ->
+        runCatching { cam.setPlaying(false) }
+        runCatching { cam.setLiveMode(); waitForMode(cam, playback = false) }
+        _playingClip.value = null
+        _playbackPaused.value = false
+        if (resumeRecordingAfterPlayback) runCatching { cam.setRecording(true) }
+        resumeRecordingAfterPlayback = false
     }
 
     override fun toggleClipLock(clip: CameraClip) = send { cam ->

@@ -32,6 +32,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -123,6 +125,7 @@ fun AppScreen(
     onSnapshot: () -> Unit,
     onDownloadClip: (CameraClip) -> Unit,
     onStampSpeedChanged: (Boolean) -> Unit,
+    onCameraStampChanged: (Boolean) -> Unit,
     onDemoChanged: (Boolean) -> Unit,
 ) {
     var route by rememberSaveable { mutableStateOf(ROUTE_LIVE) }
@@ -149,11 +152,13 @@ fun AppScreen(
                     source = source,
                     onBack = { route = ROUTE_LIVE },
                     onStampSpeedChanged = onStampSpeedChanged,
+                    onCameraStampChanged = onCameraStampChanged,
                     onDemoChanged = onDemoChanged,
                 )
                 ROUTE_CLIPS -> ClipBrowserScreen(
                     source = source,
                     onBack = { route = ROUTE_LIVE },
+                    onPlayClip = { clip -> source.playClip(clip); route = ROUTE_LIVE },
                     onDownloadClip = onDownloadClip,
                 )
                 else -> LiveScreen(
@@ -180,6 +185,7 @@ private fun LiveScreen(
     val state by source.state.collectAsState()
     val frame by source.frame.collectAsState()
     val fps by source.fps.collectAsState()
+    val playing by source.playingClip.collectAsState()
     val live = status is CameraSource.Status.Live
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -187,14 +193,14 @@ private fun LiveScreen(
         if (wide) {
             Row(Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StatusBar(status, state, fps, live, compact = false, onOpenClips, onOpenSettings)
+                    StatusBar(status, state, fps, live, compact = false, onOpenClips, onOpenSettings, playing)
                     Viewport(Modifier.weight(1f).fillMaxWidth(), status, frame, onRequestPermission)
                 }
                 Controls(Modifier.width(136.dp).fillMaxHeight(), vertical = true, live, state, source, onSnapshot)
             }
         } else {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatusBar(status, state, fps, live, compact = true, onOpenClips, onOpenSettings)
+                StatusBar(status, state, fps, live, compact = true, onOpenClips, onOpenSettings, playing)
                 Viewport(Modifier.fillMaxWidth().aspectRatio(16f / 9f), status, frame, onRequestPermission)
                 Controls(Modifier.fillMaxWidth().height(120.dp), vertical = false, live, state, source, onSnapshot)
                 Spacer(Modifier.weight(1f))
@@ -213,6 +219,7 @@ private fun StatusBar(
     compact: Boolean,
     onOpenClips: () -> Unit,
     onOpenSettings: () -> Unit,
+    playing: String? = null,
 ) {
     Column(
         Modifier
@@ -229,7 +236,11 @@ private fun StatusBar(
         ) {
             Text("Open Dashcam", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1)
             val (label, color) = when (status) {
-                is CameraSource.Status.Live -> (if (status.demo) "DEMO" else "LIVE") to (if (status.demo) Amber else Green)
+                is CameraSource.Status.Live -> when {
+                    playing != null -> "PLAYBACK" to Amber
+                    status.demo -> "DEMO" to Amber
+                    else -> "LIVE" to Green
+                }
                 CameraSource.Status.Connecting -> "CONNECTING" to Amber
                 CameraSource.Status.NeedsPermission -> "NEEDS USB" to Amber
                 CameraSource.Status.NoCamera -> "NO CAMERA" to Muted
@@ -376,8 +387,32 @@ private fun Controls(
     source: CameraSource,
     onSnapshot: () -> Unit,
 ) {
+    val playing by source.playingClip.collectAsState()
+    val paused by source.playbackPaused.collectAsState()
+    @Composable
+    fun playbackButtons(m: Modifier) {
+        ControlButton(
+            m,
+            if (paused) "Play" else "Pause",
+            if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+            active = !paused,
+            activeColor = Green,
+            enabled = enabled,
+            contentDesc = if (paused) "Resume playback" else "Pause playback",
+        ) { source.setPlaybackPaused(!paused) }
+        ControlButton(
+            m,
+            "Live",
+            Icons.Filled.Videocam,
+            active = false,
+            activeColor = Red,
+            enabled = enabled,
+            contentDesc = "Stop playback and return to live video",
+        ) { source.stopPlayback() }
+    }
     @Composable
     fun buttons(m: Modifier) {
+        if (playing != null) { playbackButtons(m); return }
         ControlButton(
             m,
             if (state.recording) "Stop" else "Record",
@@ -492,6 +527,7 @@ private fun PrivacyFooter() {
 private fun ClipBrowserScreen(
     source: CameraSource,
     onBack: () -> Unit,
+    onPlayClip: (CameraClip) -> Unit,
     onDownloadClip: (CameraClip) -> Unit,
 ) {
     val clips by source.clips.collectAsState()
@@ -669,6 +705,7 @@ private fun ClipBrowserScreen(
                             clip = clip,
                             actionsEnabled = !isDownloading,
                             onDownload = { onDownloadClip(clip) },
+                            onPlay = { onPlayClip(clip) },
                             onToggleLock = { source.toggleClipLock(clip) },
                             onDelete = { pendingDelete = clip },
                         )
@@ -864,6 +901,7 @@ private fun ClipRow(
     clip: CameraClip,
     actionsEnabled: Boolean,
     onDownload: () -> Unit,
+    onPlay: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -913,6 +951,17 @@ private fun ClipRow(
 
         // Large car-safe action row
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!clip.isPhoto) {
+                ClipActionButton(
+                    modifier = Modifier.weight(1f),
+                    label = "Play",
+                    icon = Icons.Filled.PlayArrow,
+                    tint = Green,
+                    enabled = actionsEnabled,
+                    contentDesc = "Play ${clip.name}",
+                    onClick = onPlay,
+                )
+            }
             ClipActionButton(
                 modifier = Modifier.weight(1f),
                 label = "Save",
@@ -980,6 +1029,7 @@ private fun SettingsScreen(
     source: CameraSource,
     onBack: () -> Unit,
     onStampSpeedChanged: (Boolean) -> Unit,
+    onCameraStampChanged: (Boolean) -> Unit,
     onDemoChanged: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -1076,19 +1126,27 @@ private fun SettingsScreen(
                 }
             }
             Toggle(
-                "Stamp speed on video",
-                "Sends your GPS speed to the camera so it appears on recordings. Speed only, never your location. Asks for location access.",
+                "Log GPS speed",
+                "Saves your speed to a subtitle file next to each hour of driving, and sends it to the camera's stamp. Speed only, never your location. Asks for location access.",
                 stampSpeed,
             ) {
                 stampSpeed = it; onStampSpeedChanged(it)
             }
             var mph by remember { mutableStateOf(settings.speedMph) }
             Toggle(
-                "Speed in mph",
-                if (mph) "Speed stamp uses miles per hour. Turn off for km/h." else "Speed stamp uses km/h. Turn on for miles per hour.",
+                "Speed log in mph",
+                if (mph) "The speed log uses miles per hour. Turn off for km/h." else "The speed log uses km/h. Turn on for miles per hour.",
                 mph,
             ) {
                 mph = it; settings.speedMph = it
+            }
+            var camStamp by remember { mutableStateOf(settings.cameraStamp) }
+            Toggle(
+                "Camera date and speed stamp",
+                "The camera burns the date and speed into the video, always labelled km/h. Turn off for a clean picture; the speed log keeps the real speed.",
+                camStamp,
+            ) {
+                camStamp = it; settings.cameraStamp = it; onCameraStampChanged(it)
             }
             val canFormat = live != null && state.sdPresent && !state.formatting
             Row(

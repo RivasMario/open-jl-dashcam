@@ -21,6 +21,9 @@ interface CameraSource {
     val card: StateFlow<Pair<Long, Long>?>
     val clips: StateFlow<List<CameraClip>>
     val clipsLoading: StateFlow<Boolean>
+    /** Name of the clip being played back on the viewport, or null when showing live video. */
+    val playingClip: StateFlow<String?>
+    val playbackPaused: StateFlow<Boolean>
     val clipsError: StateFlow<String?>
     val download: StateFlow<DownloadState>
 
@@ -32,6 +35,8 @@ interface CameraSource {
     fun setRecording(on: Boolean)
     fun setLocked(on: Boolean)
     fun setMuted(on: Boolean)
+    /** Turn the camera's burned-in date/speed stamp on or off. */
+    fun setWatermark(on: Boolean)
     fun takePicture()
     fun syncClock()
     fun setSpeedKmh(kmh: Int)
@@ -39,6 +44,9 @@ interface CameraSource {
     fun refreshClips()
     fun deleteClip(clip: CameraClip)
     fun toggleClipLock(clip: CameraClip)
+    fun playClip(clip: CameraClip)
+    fun setPlaybackPaused(paused: Boolean)
+    fun stopPlayback()
     fun downloadClip(clip: CameraClip, openSink: (CameraClip) -> DownloadSink)
     fun cancelDownload()
     fun clearDownloadStatus()

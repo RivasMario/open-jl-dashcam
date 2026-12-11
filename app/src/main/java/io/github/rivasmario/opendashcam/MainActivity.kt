@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var usb: UsbManager
     private lateinit var source: CameraSource
     private lateinit var speed: SpeedFeed
+    private lateinit var speedLog: SpeedLog
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) speed.start() else { settings.stampSpeed = false; toast("Speed stamp needs location access") }
     }
@@ -46,7 +47,8 @@ class MainActivity : ComponentActivity() {
         // Screenshot / demo hook: `adb shell am start -n ... --ez demo true`
         if (intent?.hasExtra("demo") == true) settings.demoMode = intent.getBooleanExtra("demo", false)
         source = makeSource()
-        speed = SpeedFeed(this, { settings.speedMph }) { v -> source.setSpeedKmh(v) }
+        speedLog = SpeedLog(this)
+        speed = SpeedFeed(this, { settings.speedMph }) { v, kmh -> source.setSpeedKmh(kmh); speedLog.add(v, settings.speedMph) }
 
         setContent {
             AppScreen(
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity() {
                 onRequestPermission = ::requestUsbPermission,
                 onSnapshot = ::saveSnapshot,
                 onDownloadClip = { clip -> source.downloadClip(clip, ::openClipSink) },
+                onCameraStampChanged = { on -> source.setWatermark(on) },
                 onStampSpeedChanged = { on ->
                     settings.stampSpeed = on
                     if (!on) speed.stop()
@@ -74,10 +77,10 @@ class MainActivity : ComponentActivity() {
         super.onStart(); source.start()
         if (settings.stampSpeed) speed.start()
     }
-    override fun onStop() { speed.stop(); source.stop(); super.onStop() }
+    override fun onStop() { speed.stop(); speedLog.close(); source.stop(); super.onStop() }
 
     private fun makeSource(): CameraSource =
-        if (settings.demoMode) DemoCameraSource() else UsbCameraSource(usb) { settings.syncClockOnConnect }
+        if (settings.demoMode) DemoCameraSource() else UsbCameraSource(usb, { settings.syncClockOnConnect }, { settings.cameraStamp })
 
     private fun requestUsbPermission() {
         val dev = UsbBotIo.findDashcam(usb) ?: return

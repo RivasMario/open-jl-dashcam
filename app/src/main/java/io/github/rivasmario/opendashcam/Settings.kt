@@ -27,6 +27,11 @@ class Settings(ctx: Context) {
         get() = p.getBoolean("speed_mph", java.util.Locale.getDefault().country in setOf("US", "GB", "LR", "MM"))
         set(v) = p.edit().putBoolean("speed_mph", v).apply()
 
+    /** Camera's own burned-in date/speed stamp. Its unit label is fixed to km/h by firmware. */
+    var cameraStamp: Boolean
+        get() = p.getBoolean("camera_stamp", true)
+        set(v) = p.edit().putBoolean("camera_stamp", v).apply()
+
     var demoMode: Boolean
         get() = p.getBoolean("demo", false)
         set(v) = p.edit().putBoolean("demo", v).apply()

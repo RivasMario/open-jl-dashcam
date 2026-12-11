@@ -44,9 +44,12 @@ object Protocol {
         const val SET_REC = 1
         const val SET_LOCK = 2
         const val PLAY = 3
+        /** One byte, 1 = on, 0 = off (inferred; vendor app never sends it). Date + speed overlay on video. */
+        const val SET_WATERMARK = 5
         const val SET_MUTE = 6
         const val TAKE_PICTURE = 7
         const val SET_TIME = 11
+        /** ASCII filename; then PLAY with 1 to start. Frames arrive on the normal video path. */
         const val PLAY_FILE = 12
         const val FORMAT_SD = 15
         const val DELETE_FILE = 18
@@ -317,6 +320,8 @@ data class CamState(
     val recording: Boolean = false,
     val locked: Boolean = false,
     val muted: Boolean = false,
+    /** Camera burns date + speed into the video. Status bit 0x0800. */
+    val watermark: Boolean = true,
     val sdPresent: Boolean = false,
     val formatting: Boolean = false,
     val plistReady: Boolean = false,
@@ -352,6 +357,7 @@ data class CamState(
                 recording = flags and 0x4000 != 0,
                 locked = flags and 0x2000 != 0,
                 muted = flags and 0x0400 != 0,
+                watermark = flags and 0x0800 != 0,
                 sdPresent = flags and 0x0200 != 0,
                 formatting = flags and 0x0040 != 0,
                 plistReady = flags and 0x0020 != 0,

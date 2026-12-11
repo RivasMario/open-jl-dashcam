@@ -46,6 +46,13 @@ class DemoCameraSource : CameraSource {
     override val card = _card.asStateFlow()
     override val clips = _clips.asStateFlow()
     override val clipsLoading = _clipsLoading.asStateFlow()
+    private val _playingClip = MutableStateFlow<String?>(null)
+    override val playingClip = _playingClip.asStateFlow()
+    private val _playbackPaused = MutableStateFlow(false)
+    override val playbackPaused = _playbackPaused.asStateFlow()
+    override fun playClip(clip: CameraClip) { _playingClip.value = clip.name; _playbackPaused.value = false }
+    override fun setPlaybackPaused(paused: Boolean) { _playbackPaused.value = paused }
+    override fun stopPlayback() { _playingClip.value = null; _playbackPaused.value = false }
     override val clipsError = _clipsError.asStateFlow()
     override val download = _download.asStateFlow()
 
@@ -80,6 +87,7 @@ class DemoCameraSource : CameraSource {
     override fun setRecording(on: Boolean) { _state.value = _state.value.copy(recording = on) }
     override fun setLocked(on: Boolean) { _state.value = _state.value.copy(locked = on) }
     override fun setMuted(on: Boolean) { _state.value = _state.value.copy(muted = on) }
+    override fun setWatermark(on: Boolean) { _state.value = _state.value.copy(watermark = on) }
     override fun takePicture() {
         jpeg = _frame.value?.let { b -> ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray() }
         val now = LocalDateTime.now()
