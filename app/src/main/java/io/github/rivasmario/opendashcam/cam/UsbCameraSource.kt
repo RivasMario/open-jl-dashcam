@@ -118,7 +118,7 @@ class UsbCameraSource(
             }
             // Keepalive: the camera stops feeding preview frames without a regular SET_SPEED (the vendor
             // app sends it on every location update; ours only on speed changes, so parked = frozen).
-            if (System.nanoTime() - lastKeepalive > 1_000_000_000L) {
+            if (System.nanoTime() - lastKeepalive > 200_000_000L) {
                 lastKeepalive = System.nanoTime()
                 runCatching { cam.setSpeedKmh(lastSpeedKmh) }
             }
