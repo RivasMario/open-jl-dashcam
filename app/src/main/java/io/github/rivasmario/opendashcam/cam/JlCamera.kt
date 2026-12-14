@@ -40,7 +40,11 @@ class JlCamera(private val io: SectorIo) {
     /** Sends a command. For ops with replies, returns up to [replyLen] bytes. */
     fun command(op: Int, payload: ByteArray = byteArrayOf(0), replyLen: Int = 0): ByteArray? {
         val buf = Protocol.packCommand(op, payload, boardV1)
-        if (io.write(map.cmdWrite, buf) <= 0) throw ProtocolException("command $op not accepted")
+        val w = try { io.write(map.cmdWrite, buf) } catch (e: Exception) {
+            runCatching { android.util.Log.w("JlCamera", "cmd op=$op write threw ${e.message}") }; throw e
+        }
+        runCatching { android.util.Log.d("JlCamera", "cmd op=$op arg=${payload.firstOrNull()} wrote=$w") }
+        if (w <= 0) throw ProtocolException("command $op not accepted")
         if (op <= Protocol.REPLY_THRESHOLD) return null
         val reply = ByteArray(buf.size)
         val n = io.read(map.cmdRead, reply, 0, reply.size)

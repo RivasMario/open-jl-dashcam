@@ -116,6 +116,12 @@ class UsbCameraSource(
                 val c = commands.tryReceive().getOrNull() ?: break
                 runCatching { c(cam) }
             }
+            // Keepalive: the camera stops feeding preview frames without a regular SET_SPEED (the vendor
+            // app sends it on every location update; ours only on speed changes, so parked = frozen).
+            if (System.nanoTime() - lastKeepalive > 1_000_000_000L) {
+                lastKeepalive = System.nanoTime()
+                runCatching { cam.setSpeedKmh(lastSpeedKmh) }
+            }
             val poll = try { cam.poll() } catch (e: Exception) { if (++failures > 10) throw e; null }
             if (poll != null && poll.jpeg != null) lastFrameAt = System.nanoTime()
             if (_playingClip.value != null) playbackWatchdog(cam, poll?.state)
@@ -146,6 +152,7 @@ class UsbCameraSource(
     }
 
     private var lastFrameAt = System.nanoTime()
+    private var lastKeepalive = 0L
     private var playbackSince = 0L
     private var notPlayingSince = 0L
 
@@ -175,7 +182,8 @@ class UsbCameraSource(
     override fun setWatermark(on: Boolean) = send { it.setWatermark(on) }
     override fun takePicture() = send { it.takePicture() }
     override fun syncClock() = send { doSyncClock(it) }
-    override fun setSpeedKmh(kmh: Int) = send { it.setSpeedKmh(kmh) }
+    override fun setSpeedKmh(kmh: Int) { lastSpeedKmh = kmh; send { it.setSpeedKmh(kmh) } }
+    @Volatile private var lastSpeedKmh = 0
 
     override fun formatSd() = send { cam ->
         cam.formatSd()
