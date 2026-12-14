@@ -79,11 +79,15 @@ class FakeSectorIO:
         self.card_cap = 32_000_000
         self.card_free = 12_345_678
         self.frames: list[bytes] = [_make_jpeg(5000, 31), _make_jpeg(4200, 17)]
+        self.flags: int = 0x4600  # recording | muted | sd_present
         self.frame_seq = 1
+        self.audio_flag: int = 0
+        self.audio_seq: int = 0
         self.auto_advance = False
         self._latched_frame: bytes | None = None
         self.last_cmd_buf: bytes | None = None
         self.cmd_history: list[tuple[int, bytes]] = []
+        self.read_log: list[tuple[int, int]] = []
         self.closed = False
         self._pending_reply = b""
         self.firmware_version: bytes = b"0416_v4.8P"
@@ -100,6 +104,7 @@ class FakeSectorIO:
         return self.frames[idx]
 
     def read(self, lba: int, length: int) -> bytes:
+        self.read_log.append((lba, length))
         if lba == 0:
             mbr = bytearray(jlcam.SECTOR)
             struct.pack_into("<I", mbr, jlcam.MBR_PART1_LBA_OFFSET, 8 if self.map_a else 0x3F)
@@ -112,10 +117,12 @@ class FakeSectorIO:
             tail_off = (len(frame) - 8) & ~3
             (tail_val,) = struct.unpack_from("<I", frame, tail_off)
             info = _make_vsinfo(
-                flags=0x4600,  # recording | muted | sd_present
+                flags=self.flags,
                 file_count=self.file_count,
                 frame_size=len(frame),
                 frame_seq=self.frame_seq,
+                audio_flag=self.audio_flag,
+                audio_seq=self.audio_seq,
                 firmware_version=self.firmware_version,
                 tail_check=tail_val,
                 board_v1=self.board_v1,
@@ -123,6 +130,9 @@ class FakeSectorIO:
             if self.auto_advance:
                 self.frame_seq += 1
             return info[:length]
+
+        if lba == self.smap.as_data:
+            return bytes(length)
 
         if lba == self.smap.vs_data:
             frame = self._latched_frame or self._current_frame()
@@ -727,3 +737,41 @@ def test_cli_clip_subcommands(
     assert jlcam.main(["delete", "MOV00001.AVI", "--yes"]) == 0
     assert "DELETE_FILE" in capsys.readouterr().out
     assert fake.cmd_history[-1] == (jlcam.Op.DELETE_FILE, b"MOV00001.AVI")
+
+
+def test_camera_poll_drains_live_audio_and_kicks_stalled_vsdata() -> None:
+    fake = FakeSectorIO(map_a=True, board_v1=True)
+    fake.audio_flag = jlcam.AUDIO_CHUNK
+    fake.audio_seq = 1
+    cam = jlcam.JlCamera(fake)
+    cam.probe(query_ids=False)
+
+    # First poll reads frame seq 1 and drains as_data once
+    p1 = cam.poll()
+    assert p1 is not None and p1.jpeg == fake.frames[0]
+    assert [r for r in fake.read_log if r[0] == fake.smap.as_data] == [
+        (fake.smap.as_data, jlcam.AUDIO_CHUNK)
+    ]
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.vs_data) == 1
+
+    # Same audio_seq and frame_seq -> no audio read, no stall kick yet for 20 polls
+    for _ in range(jlcam.JlCamera.STALL_KICK_POLLS):
+        res = cam.poll()
+        assert res is not None and res.jpeg is None
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.as_data) == 1
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.vs_data) == 1
+
+    # 21st unchanged live poll triggers a vs_data stall-kick; advancing audio_seq drains as_data
+    fake.audio_seq = 2
+    res = cam.poll()
+    assert res is not None and res.jpeg is None
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.as_data) == 2
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.vs_data) == 2
+
+    # Playback mode suppresses both live as_data drain and live vs_data stall-kick
+    fake.flags = 0x8220
+    fake.audio_seq = 3
+    for _ in range(jlcam.JlCamera.STALL_KICK_POLLS + 5):
+        cam.poll()
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.as_data) == 2
+    assert sum(1 for lba, _ in fake.read_log if lba == fake.smap.vs_data) == 2

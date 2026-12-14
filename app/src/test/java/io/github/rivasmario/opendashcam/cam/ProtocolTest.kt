@@ -330,6 +330,62 @@ class ProtocolTest {
         assertEquals(Protocol.Op.FORMAT_SD, fake.opsSeen.last())
     }
 
+    @Test
+    fun `poll drains live audio mailbox once per audioSeq advance`() {
+        val fake = FakeCam(boardV1 = true)
+        fake.audioFlag = Protocol.AUDIO_CHUNK
+        fake.audioSeq = 1
+        val cam = JlCamera(fake)
+        cam.probe()
+
+        // First poll: frameSeq=1 + audioSeq=1 -> drains asData (0x381) once
+        assertNotNull(cam.poll()?.jpeg)
+        assertEquals(listOf(0x381 to Protocol.AUDIO_CHUNK), fake.reads.filter { it.first == 0x381 })
+
+        // Same audioSeq=1 -> no extra asData read
+        assertNull(cam.poll()?.jpeg)
+        assertEquals(1, fake.reads.count { it.first == 0x381 })
+
+        // Advance audioSeq=2 -> drains asData once more
+        fake.audioSeq = 2
+        cam.poll()
+        assertEquals(2, fake.reads.count { it.first == 0x381 })
+
+        // Playback mode -> does not drain live asData
+        fake.playback = true
+        fake.audioSeq = 3
+        cam.poll()
+        assertEquals(2, fake.reads.count { it.first == 0x381 })
+    }
+
+    @Test
+    fun `poll kicks vsData after 20 unchanged live frameSeq polls`() {
+        val fake = FakeCam(boardV1 = true)
+        val cam = JlCamera(fake)
+        cam.probe()
+
+        // Poll 1: consumes frameSeq=1 (1 vsData read)
+        assertNotNull(cam.poll()?.jpeg)
+        assertEquals(1, fake.reads.count { it.first == 0x391 })
+
+        // Next 20 unchanged polls: no kick yet
+        repeat(JlCamera.STALL_KICK_POLLS) {
+            assertNull(cam.poll()?.jpeg)
+        }
+        assertEquals(1, fake.reads.count { it.first == 0x391 })
+
+        // 21st unchanged poll: triggers stall-kick read on vsData
+        assertNull(cam.poll()?.jpeg)
+        assertEquals(2, fake.reads.count { it.first == 0x391 })
+
+        // In playback mode, unchanged frameSeq does not trigger live stall-kick
+        fake.playback = true
+        repeat(JlCamera.STALL_KICK_POLLS + 5) {
+            cam.poll()
+        }
+        assertEquals(2, fake.reads.count { it.first == 0x391 })
+    }
+
     private class FakeCam(
         private val boardV1: Boolean = false,
         private val fileListBytes: ByteArray = ByteArray(0),
@@ -340,22 +396,31 @@ class ProtocolTest {
         }
         var lastCmd: ByteArray? = null
         val opsSeen = mutableListOf<Int>()
+        val reads = mutableListOf<Pair<Int, Int>>()
+        var frameSeq: Int = 1
+        var audioFlag: Int = 0
+        var audioSeq: Int = 0
+        var playback: Boolean = false
         private val tailOff = (5000 - 8) and 3.inv()
         private var pendingReply: ByteArray = ByteArray(512)
         private var activeFile: ByteArray? = null
         private var fileOffset = 0
 
         override fun read(lba: Int, dst: ByteArray, off: Int, len: Int): Int {
+            reads.add(lba to len)
             val src: ByteArray = when (lba) {
                 0 -> ByteArray(512).also { it[0x1C6] = 8 }
                 0x380 -> ByteArray(512).also {
-                    it[1] = 0x42                                         // recording | sd
+                    it[1] = (if (playback) 0x82 else 0x42).toByte()      // playback|sd or recording|sd
                     it[0x08] = (fileListBytes.size / 6).toByte()
                     it[0x0C] = (5000 and 0xFF).toByte(); it[0x0D] = (5000 ushr 8).toByte()
-                    it[0x10] = 1
+                    Protocol.putLe32(frameSeq).copyInto(it, 0x10)
+                    Protocol.putLe32(audioFlag).copyInto(it, 0x14)
+                    Protocol.putLe32(audioSeq).copyInto(it, 0x18)
                     for (i in 0..3) it[0x2C + i] = jpeg[tailOff + i]
                     if (boardV1) it[0x34] = 0xE9.toByte()
                 }
+                0x381 -> ByteArray(Protocol.AUDIO_CHUNK)
                 0x391 -> jpeg.copyOf(Protocol.frameReadLen(5000))
                 0x341 -> pendingReply
                 else -> ByteArray(len)

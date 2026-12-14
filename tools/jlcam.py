@@ -928,11 +928,17 @@ class PollResult:
 class JlCamera:
     """Jieli dashcam session over SectorIO: probe, commands, status, and MJPEG frames."""
 
+    STALL_KICK_POLLS = 20
+    _DEFAULT_STALL_KICK_LEN = 0x4000
+
     def __init__(self, io: SectorIO) -> None:
         self._io = io
         self.sector_map: SectorMap | None = None
         self.board_v1: bool = False
         self._last_frame_seq: int | None = None
+        self._last_audio_seq: int | None = None
+        self._last_frame_read_len: int = self._DEFAULT_STALL_KICK_LEN
+        self._stalled_polls: int = 0
 
     def _require_probed(self) -> SectorMap:
         if self.sector_map is None:
@@ -1164,8 +1170,24 @@ class JlCamera:
         cap, free = struct.unpack_from("<II", reply, 0)
         return cap, free
 
+    def kick_live_stream(self) -> int:
+        """Read vs_data in <=64 KiB transfers to wake a stalled live preview stream."""
+        smap = self._require_probed()
+        total = max(SECTOR, min(self._last_frame_read_len, frame_read_len(MAX_FRAME)))
+        got = 0
+        while got < total:
+            step = min(CHUNK, total - got)
+            try:
+                chunk = self._io.read(smap.vs_data, step)
+            except Exception:
+                break
+            if not chunk:
+                break
+            got += len(chunk)
+        return got
+
     def poll(self) -> PollResult | None:
-        """Poll vsInfo once; if frame_seq advanced, read and validate the JPEG frame."""
+        """Poll vsInfo once; drains pending audio mailbox and reads any new JPEG frame."""
         smap = self._require_probed()
         info = self._io.read(smap.vs_info, SECTOR)
         if len(info) < SECTOR:
@@ -1174,21 +1196,35 @@ class JlCamera:
         if state is None:
             return None
 
+        # Drain the live audio mailbox whenever audio_seq advances so the camera's
+        # preview buffer cannot fill up and stall video frames.
+        if (
+            not state.playback
+            and state.audio_flag == AUDIO_CHUNK
+            and state.audio_seq != self._last_audio_seq
+        ):
+            try:
+                audio = self._io.read(smap.as_data, AUDIO_CHUNK)
+            except Exception:
+                audio = b""
+            if audio:
+                self._last_audio_seq = state.audio_seq
+
         if state.frame_seq == self._last_frame_seq:
+            if not state.playback:
+                self._stalled_polls += 1
+                if self._stalled_polls > self.STALL_KICK_POLLS:
+                    self._stalled_polls = 0
+                    self.kick_live_stream()
             return PollResult(state=state, jpeg=None)
+        self._stalled_polls = 0
         self._last_frame_seq = state.frame_seq
         if state.frame_size == 0:
             return PollResult(state=state, jpeg=None)
 
         want = frame_read_len(state.frame_size)
-        raw = bytearray()
-        while len(raw) < want:
-            step = min(CHUNK, want - len(raw))
-            chunk = self._io.read(smap.vs_data, step)
-            if not chunk:
-                break
-            raw.extend(chunk)
-
+        self._last_frame_read_len = want
+        raw = self._io.read(smap.vs_data, want)
         if len(raw) < state.frame_size:
             return PollResult(state=state, jpeg=None)
 

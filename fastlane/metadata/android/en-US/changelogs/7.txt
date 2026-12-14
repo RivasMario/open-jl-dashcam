@@ -1,0 +1,6 @@
+v0.3.1:
+- Fix live-preview freeze after 1.5-5s on Jieli USB dashcams:
+  * Drain the live audio mailbox (asData 0x381/0x301) whenever audioSeq advances so the camera's preview buffer cannot stall
+  * Send a vsData stall-kick read after 20 unchanged live polls (~400 ms), matching the native driver
+  * Clear USB endpoint HALT (0x01 and 0x81) on open after detaching the kernel usb-storage driver
+  * Read each JPEG frame in a single SCSI READ(10) and never send PLAY 0 outside playback mode

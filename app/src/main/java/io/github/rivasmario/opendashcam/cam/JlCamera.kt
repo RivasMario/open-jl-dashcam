@@ -23,8 +23,12 @@ class JlCamera(private val io: SectorIo) {
         private set
 
     private val info = ByteArray(Protocol.SECTOR)
+    private val audioBuf = ByteArray(Protocol.AUDIO_CHUNK)
     private val frameBuf = ByteArray(Protocol.frameReadLen(Protocol.MAX_FRAME))
     private var lastFrameSeq = -1
+    private var lastAudioSeq = -1
+    private var lastFrameReadLen = DEFAULT_STALL_KICK_LEN
+    private var stalledPolls = 0
 
     /** Reads the MBR to pick the sector map, then the first info block for the board version. */
     fun probe() {
@@ -40,7 +44,14 @@ class JlCamera(private val io: SectorIo) {
     /** Sends a command. For ops with replies, returns up to [replyLen] bytes. */
     fun command(op: Int, payload: ByteArray = byteArrayOf(0), replyLen: Int = 0): ByteArray? {
         val buf = Protocol.packCommand(op, payload, boardV1)
-        if (io.write(map.cmdWrite, buf) <= 0) throw ProtocolException("command $op not accepted")
+        val w = try {
+            io.write(map.cmdWrite, buf)
+        } catch (e: Exception) {
+            runCatching { android.util.Log.w("JlCamera", "cmd op=$op write threw ${e.message}") }
+            throw e
+        }
+        runCatching { android.util.Log.d("JlCamera", "cmd op=$op arg=${payload.firstOrNull()} wrote=$w") }
+        if (w <= 0) throw ProtocolException("command $op not accepted")
         if (op <= Protocol.REPLY_THRESHOLD) return null
         val reply = ByteArray(buf.size)
         val n = io.read(map.cmdRead, reply, 0, reply.size)
@@ -149,21 +160,54 @@ class JlCamera(private val io: SectorIo) {
         return CamState.parse(info)
     }
 
-    /** One poll: returns the latest state, and a new JPEG frame if the counter advanced. */
+    /**
+     * Reads [map.vsData] in one or more 64 KiB SCSI transfers to nudge a stalled preview pipeline.
+     * Matches the vendor driver's recovery read triggered after 20 consecutive unchanged frame sequences.
+     */
+    fun kickLiveStream() {
+        val total = lastFrameReadLen.coerceIn(Protocol.SECTOR, frameBuf.size)
+        var got = 0
+        while (got < total) {
+            val want = minOf(Protocol.CHUNK, total - got)
+            val n = runCatching { io.read(map.vsData, frameBuf, got, want) }.getOrDefault(0)
+            if (n <= 0) break
+            got += n
+        }
+        diag("stall-kick vsData $got/$total")
+    }
+
+    /** One poll: drains pending audio mailbox, returns latest state, and reads any new JPEG frame. */
     fun poll(): Poll? {
         if (io.read(map.vsInfo, info, 0, Protocol.SECTOR) != Protocol.SECTOR) return null
         val state = CamState.parse(info) ?: run { diag("info rejected"); return null }
-        if (state.frameSeq == lastFrameSeq) { diag("same seq ${state.frameSeq}"); return Poll(state, null) }
+
+        // Drain the live audio mailbox whenever audioSeq advances so the firmware's preview ring buffer
+        // cannot fill up and stall video frame production.
+        if (!state.playback && state.audioFlag == Protocol.AUDIO_CHUNK && state.audioSeq != lastAudioSeq) {
+            val gotAudio = runCatching { io.read(map.asData, audioBuf, 0, Protocol.AUDIO_CHUNK) }.getOrDefault(0)
+            if (gotAudio > 0) lastAudioSeq = state.audioSeq
+        }
+
+        if (state.frameSeq == lastFrameSeq) {
+            if (!state.playback) {
+                stalledPolls++
+                if (stalledPolls > STALL_KICK_POLLS) {
+                    stalledPolls = 0
+                    kickLiveStream()
+                }
+            }
+            diag("same seq ${state.frameSeq}")
+            return Poll(state, null)
+        }
+        stalledPolls = 0
         lastFrameSeq = state.frameSeq
         if (state.frameSize == 0) return Poll(state, null)
 
         val want = Protocol.frameReadLen(state.frameSize)
-        var got = 0
-        while (got < want) {
-            val n = io.read(map.vsData, frameBuf, got, minOf(Protocol.CHUNK, want - got))
-            if (n <= 0) break
-            got += n
-        }
+        lastFrameReadLen = want
+        // Single SCSI READ(10) for the full frame (matching the USB endpoint driver path); UsbBotIo
+        // already splits the data phase into 16 KiB bulk transfers inside one CBW.
+        val got = io.read(map.vsData, frameBuf, 0, want)
         if (got < state.frameSize) { diag("short frame $got/${state.frameSize}"); return Poll(state, null) }
         val frame = frameBuf.copyOf(state.frameSize)
         val ok = state.frameLooksComplete(frame) && isJpeg(frame)
@@ -188,5 +232,11 @@ class JlCamera(private val io: SectorIo) {
     private inline fun retry(times: Int, op: () -> Boolean): Boolean {
         repeat(times) { if (runCatching(op).getOrDefault(false)) return true }
         return false
+    }
+
+    companion object {
+        /** Number of consecutive unchanged live frameSeq polls (~400 ms at 20 ms/poll) before kicking vsData. */
+        const val STALL_KICK_POLLS = 20
+        private const val DEFAULT_STALL_KICK_LEN = 0x4000
     }
 }

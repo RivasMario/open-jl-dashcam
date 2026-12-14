@@ -160,9 +160,10 @@ Poll about every 20 ms:
 
 1. `READ(10)` `vsInfo`, 1 block. This 512-byte **info block** is both the state report and the frame header.
 2. Accept it only if `u32@0x14` is `0x2000` or `0`, `u32@0x0C` ≤ `0x4B000`, and `u16@0x00` and `u32@0x0C` are both non-zero.
-3. **Audio:** if `u32@0x14` == `0x2000` and `u32@0x18` (audio seq) increased, `READ(10)` `asData`, 0x2000 bytes.
-4. **Video:** if `u32@0x10` (frame seq) increased, `READ(10)` `vsData`, `(size & ~0x1FF) + 0x200` bytes, where size = `u32@0x0C`. The frame is a JPEG (MJPEG stream). Integrity check: `u32@0x2C` must equal the u32 at `(size − 8) & ~3` in the frame, unless bit 15 of `u16@0x00` is set.
-5. Pass the info block to the state parser about every 20 polls, or when an event flag is pending.
+3. **Audio (required in live mode):** if bit 15 (playback) is clear, `u32@0x14` == `0x2000`, and `u32@0x18` (audio seq) changed, `READ(10)` `asData`, `0x2000` bytes — even if the host discards the audio. Skipping `asData` lets the camera's internal live-preview ring buffer fill up after a few seconds and stalls `frameSeq` while SD recording keeps running.
+4. **Video:** if `u32@0x10` (frame seq) increased, issue a single `READ(10)` on `vsData` for `(size & ~0x1FF) + 0x200` bytes, where size = `u32@0x0C` (the host USB transport splits the data phase into 16 KiB bulk-IN reads within that single CBW). The frame is a JPEG (MJPEG stream). Integrity check: `u32@0x2C` must equal the u32 at `(size − 8) & ~3` in the frame, unless bit 15 of `u16@0x00` is set.
+5. **Stall recovery:** if live `u32@0x10` (frame seq) stays unchanged for more than 20 consecutive polls (~400 ms), perform a dummy `READ(10)` on `vsData` (matching the last frame read length) to kick the camera's preview producer.
+6. Pass the info block to the state parser about every 20 polls, or when an event flag is pending.
 
 ### Info block / state fields
 
@@ -217,3 +218,12 @@ On an ATOTO head unit with firmware `0416_v4.8P`, our first attempt left `frameS
 - u16 at `0x02` = clip length in seconds, u16 at `0x04` = position in seconds (playback only).
 - Enter order: recording off, `SET_MODE 1`, wait for playback + not recording + plist ready (`0x0020`), then `PLAY_FILE <name>`, then `PLAY 1`; re-send `PLAY 1` until `0x1000` shows.
 - The app returns to live + recording when the clip ends or no picture arrives for 8 s.
+
+## Live-stream stability notes (2026-12-14)
+
+Testing on firmware `0416_v4.8P` over an Android head unit uncovered four quirks that each cause `frameSeq` to freeze after 1.5–5 seconds while SD recording and control commands keep working:
+
+1. **Clear endpoint halts on open:** Send USB `CLEAR_FEATURE(ENDPOINT_HALT)` (`bmRequestType=0x02`, `bRequest=0x01`, `wValue=0`) to both bulk OUT (`0x01`) and bulk IN (`0x81`) immediately after claiming interface 0. On Linux/Android, `usb-storage` probes the mass-storage interface on attach before userspace detaches it, which can leave endpoint halts or data toggles dirty.
+2. **Always drain `asData` in live mode:** Whenever `!playback && audioFlag == 0x2000 && audioSeq != lastAudioSeq`, read `0x2000` bytes from `asData` (`0x381`/`0x301`). Ignoring `asData` fills the firmware's preview buffer within a few seconds and halts new video frames.
+3. **Kick `vsData` after >20 unchanged live polls:** If `frameSeq` stays unchanged for >20 polls (~400 ms) in live mode, issue a `vsData` read (in `<= 64 KiB` SCSI chunks up to the last frame read length) to wake the stream.
+4. **Never send `PLAY 0` (`op 8`) in live mode:** On `0416_v4.8P`, sending `PLAY 0` when bit 15 (playback) is clear freezes live preview after ~2 frames. Only send `PLAY 0` when `playback == true`. Sending `SET_SPEED` keepalives does not prevent or clear a stall.

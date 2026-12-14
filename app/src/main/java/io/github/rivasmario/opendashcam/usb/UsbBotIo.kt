@@ -104,7 +104,24 @@ class UsbBotIo private constructor(
             if (!conn.claimInterface(intf, true)) {
                 conn.close(); throw ProtocolException("could not claim the camera interface")
             }
+            // Clear any HALT state and reset DATA0/DATA1 toggles left behind by the kernel usb-storage driver.
+            clearEndpointHalt(conn, epOut.address)
+            clearEndpointHalt(conn, epIn.address)
             return UsbBotIo(conn, intf, epOut, epIn)
+        }
+
+        private fun clearEndpointHalt(conn: UsbDeviceConnection, endpointAddress: Int) {
+            runCatching {
+                conn.controlTransfer(
+                    UsbConstants.USB_DIR_OUT or UsbConstants.USB_TYPE_STANDARD or 0x02, // recipient = endpoint
+                    0x01, // CLEAR_FEATURE
+                    0x00, // ENDPOINT_HALT
+                    endpointAddress,
+                    null,
+                    0,
+                    WRITE_TIMEOUT,
+                )
+            }
         }
     }
 }

@@ -87,7 +87,8 @@ class UsbCameraSource(
                 if (syncClockOnConnect()) runCatching { doSyncClock(cam) }
                 runCatching { cam.setWatermark(watermarkOnConnect()) }
                 // A dashcam must record. Leftover state (e.g. an interrupted playback) can leave it stopped.
-                runCatching { cam.setPlaying(false) }
+                // Never send PLAY 0 outside playback mode: on 0416_v4.8P it freezes the live stream.
+                runCatching { if (cam.pollStateOnly()?.playback == true) cam.setPlaying(false) }
                 runCatching { if (cam.pollStateOnly()?.recording == false) cam.setRecording(true) }
                 val uid = runCatching { cam.readUid() }.getOrNull()
                 _card.value = runCatching { cam.cardSize() }.getOrNull()
@@ -126,9 +127,10 @@ class UsbCameraSource(
             else if (_playingClip.value == null && System.nanoTime() - seqSince > 5_000_000_000L && recoveries < 3) {
                 recoveries++
                 seqSince = System.nanoTime()
-                android.util.Log.w("JlCamera", "frames stalled; forcing live mode (attempt $recoveries)")
-                runCatching { cam.setPlaying(false) }
-                runCatching { cam.setPlaybackMode(false) }
+                runCatching { android.util.Log.w("JlCamera", "frames stalled; forcing live mode (attempt $recoveries)") }
+                runCatching { if (poll.state.playback) cam.setPlaying(false) }
+                runCatching { cam.setLiveMode() }
+                runCatching { cam.kickLiveStream() }
                 runCatching { if (cam.pollStateOnly()?.recording == false) cam.setRecording(true) }
             }
             val jpeg = poll.jpeg
